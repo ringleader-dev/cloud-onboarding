@@ -94,6 +94,12 @@ variable "create_network" {
   default = true
 }
 
+# More regions in the same VPC, as region => subnet CIDR.
+variable "additional_regions" {
+  type    = map(string)
+  default = {}
+}
+
 # Who may reach the workstations, and on what. Both are forwarded to the module below, so a value
 # set in terraform.tfvars actually takes effect -- a variable this root did not declare would be
 # accepted with a warning and then IGNORED, leaving you with a plan that opens nothing.
@@ -114,6 +120,18 @@ variable "secondary_ssh_source_ranges" {
 variable "gateway_management_source_ranges" {
   type    = list(string)
   default = null
+}
+
+# Per-workstation service accounts, which carry the broadest grant in this module, and workstations
+# reaching each other. Both on by default; set either false in terraform.tfvars to opt out.
+variable "enable_workstation_identities" {
+  type    = bool
+  default = true
+}
+
+variable "allow_internal_traffic" {
+  type    = bool
+  default = true
 }
 
 # Egress control, and an empty range reserved beside the workstations subnet. Both on by default;
@@ -156,10 +174,15 @@ module "ringleader" {
   # this module created before it derived them.
   network_cidr = var.network_cidr
 
+  additional_regions = var.additional_regions
+
   ssh_source_ranges           = var.ssh_source_ranges
   secondary_ssh_source_ranges = var.secondary_ssh_source_ranges
 
   gateway_management_source_ranges = var.gateway_management_source_ranges
+
+  enable_workstation_identities = var.enable_workstation_identities
+  allow_internal_traffic        = var.allow_internal_traffic
 
   enable_egress_control  = var.enable_egress_control
   create_gateway_subnet  = var.create_gateway_subnet

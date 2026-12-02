@@ -15,22 +15,29 @@ Workload Identity Pool + OIDC provider in YOUR project
   v
 ringleader-workstations@<your-project>   (the service account you create)
   |  roles/compute.instanceAdmin.v1  +  roles/compute.networkUser
-  |  +  roles/iam.serviceAccountUser                               (project-scoped)
+  |  +  roles/iam.serviceAccountUser  +  a small custom role       (project-scoped)
   v
 creates / manages / deletes workstation VMs in YOUR project
 ```
 
 - **Keyless.** No service-account key is created. Ringleader exchanges its signed token
   for a short-lived federated token and impersonates your service account, bounded by
-  the three IAM grants below. Delete the pool and access stops.
+  the IAM grants below. Delete the pool and access stops.
 - **Pinned to your org.** The provider trusts Ringleader's issuer **and** requires the
   token's subject to be exactly `org:<org-id>` — never a pool-wide wildcard. A
   token minted for any other customer is refused at the token exchange.
-- **Least privilege.** The onboarding service account holds only
-  `roles/compute.instanceAdmin.v1` (instances and disks), `roles/compute.networkUser`
-  (attach a NIC to your subnets) and `roles/iam.serviceAccountUser` (attach a service
-  account to a VM it creates; see the next section). No `owner`, `editor`, project-IAM,
-  billing, or storage access.
+- **Least privilege.** The base grant is three predefined roles and one small custom role, with no
+  `owner`, `editor` or billing role:
+  - `roles/compute.instanceAdmin.v1` manages instances and disks. It also lists the machine types
+    your region offers, so that a person creating a workstation picks from those.
+  - `roles/compute.networkUser` attaches a NIC to your subnets.
+  - `roles/iam.serviceAccountUser` attaches a service account to a VM Ringleader creates.
+  - The custom role `ringleaderManagedIdentities` creates, updates and deletes service accounts in
+    this project, and cannot grant one a role. The next section says what Ringleader creates them
+    for.
+
+  The features that are on by default add more, including project IAM administration. Each has its
+  own section below, with the switch that turns it off.
 
 ## Which service account each VM runs as
 
@@ -229,13 +236,14 @@ enable_egress_control = false
 EGRESS_CONTROL=0 ./onboard.sh    # the gcloud path
 ```
 
-What that grants is a **custom project role** with ten permissions and nothing else:
+What that grants is a **custom project role** with fourteen permissions and nothing else:
 
 | | |
 |---|---|
 | `compute.firewalls.create` / `delete` / `get` / `list` / `update` | create and maintain the firewall rules that carry each policy, and the rule that admits SSH to Ringleader's workstations |
 | `compute.routes.create` / `delete` / `get` / `list` | the static route that steers a workstation's traffic at the egress gateway, when a policy names hostnames rather than address ranges |
 | `compute.networks.updatePolicy` | creating that route additionally requires it — the one that is easy to leave out and hard to diagnose |
+| `compute.addresses.create` / `delete` / `get` / `list` | for reserving one fixed public address for the egress gateway. Ringleader does not use these yet, so the gateway's public address changes when Ringleader replaces that machine |
 
 Deliberately **not** `roles/compute.securityAdmin`, which is the usual answer and reaches
 further than this needs — it also carries Cloud Armor security policies, SSL policies and

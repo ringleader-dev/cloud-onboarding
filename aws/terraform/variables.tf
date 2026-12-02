@@ -106,10 +106,13 @@ variable "enable_egress_control" {
     Let Ringleader manage the security groups that restrict where your workstations may
     connect. On by default; set false to opt out.
 
-It grants two sets of writes, both bounded to the VPCs in egress_vpc_ids and to
-    allowed_regions if set -- plus the Elastic IP actions that reserve the gateway's own
-    address and two reads, which take the region bound alone because neither an Elastic IP
-    nor an EC2 Describe action can be scoped to a VPC at all:
+    It grants two sets of writes, both bounded to the VPCs in egress_vpc_ids and to
+    allowed_regions if set. It also grants two reads, and the Elastic IP actions for reserving
+    the gateway's own address, which Ringleader does not use yet. The reads and the Elastic IP
+    actions take the region bound alone: neither read can be scoped to a VPC, and an Elastic IP
+    belongs to no VPC when it is allocated.
+
+    The two sets of writes are:
 
       - security-group actions, for the object each compiled policy becomes. Ringleader makes
         one group per distinct policy and attaches it to the workstations carrying that

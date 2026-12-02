@@ -308,11 +308,10 @@ resource "google_project_iam_custom_role" "egress" {
     "compute.routes.get",
     "compute.routes.list",
     "compute.networks.updatePolicy",
-    # A reserved address for the egress gateway, so the address your upstreams see does not
-    # change underneath them. Without one the gateway leaves on an ephemeral address, and
-    # Ringleader replaces that machine when it fails health -- so anything you allowlisted
-    # upstream would break at the worst moment. Reserving one is Ringleader's job because
-    # Ringleader is what creates and replaces the machine. `compute.addresses.use` is already
+    # For reserving the egress gateway's address. Ringleader does not use these yet: the gateway
+    # leaves on an ephemeral address, which changes when Ringleader replaces that machine, so an
+    # upstream that allowlists the address has to be updated. They are granted now so that
+    # reserving one later does not ask you to apply this again. `compute.addresses.use` is already
     # covered by the base grant.
     "compute.addresses.create",
     "compute.addresses.delete",

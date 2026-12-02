@@ -24,12 +24,16 @@ OIDC provider (or the role).
 
 The permissions policy's **base** is exactly these four statements — no wildcard on any action:
 
-- twelve named read-only actions: `ec2:DescribeInstances`, `DescribeInstanceStatus`,
-  `DescribeInstanceTypes`, `DescribeImages`, `DescribeSubnets`,
+- thirteen named read-only actions: `ec2:DescribeInstances`, `DescribeInstanceStatus`,
+  `DescribeInstanceTypes`, `DescribeInstanceTypeOfferings`, `DescribeImages`, `DescribeSubnets`,
   `DescribeSecurityGroups`, `DescribeVpcs`, `DescribeVolumes`, `DescribeVolumesModifications`,
   `DescribeNetworkInterfaces`, `DescribeTags`, `DescribeAvailabilityZones`, all on `*`
-  because EC2 `Describe` actions have no resource-level scoping,
-- `ec2:DescribeInstanceAttribute`, the thirteenth read, on `*` but **bounded to one region** via
+  because none of these thirteen supports resource-level scoping. `DescribeInstanceTypes` lists the
+  instance types in your region, and `DescribeInstanceTypeOfferings` says which availability zones
+  offer each one. Ringleader reads both so that a person creating a workstation picks an instance
+  type its availability zone offers. Without the second, the list covers the whole region and can
+  name a type that zone does not offer,
+- `ec2:DescribeInstanceAttribute`, the fourteenth read, on `*` but **bounded to one region** via
   `aws:RequestedRegion` when you set `allowed_regions` / `AllowedRegion`, which is why it is a
   statement of its own. It is the one read that returns **content** rather than shape: with
   `Attribute=userData` it hands back an instance's whole boot payload from outside the box. It is
@@ -55,14 +59,14 @@ The permissions policy's **base** is exactly these four statements — no wildca
   not call `DescribeVolumesModifications` yet. It reports a grow's state, including `completed`, and
   it is granted now so that using it later does not ask you to apply this again.
   `ModifyInstanceCpuOptions` turns **nested virtualization** on or off for an existing workstation,
-  and EC2 accepts it only on a stopped instance. It can also change how many CPU cores and threads
+  and EC2 accepts it only on a stopped instance. When you change `nestedVirtualization`, Ringleader
+  stops the workstation, makes the change and starts it again. Without this action, EC2 refuses the
+  change and you have to recreate the workstation. It can also change how many CPU cores and threads
   per core are active, never above the instance type's default. EC2 charges the same for the
   instance either way. The exception is Windows or SQL Server from a license-included image, whose
   license can be billed per active vCPU. `RunInstances` can already launch an instance with any of
   these CPU options. The role can also stop, terminate or rewrite the user-data of any instance this
-  action reaches, so `ModifyInstanceCpuOptions` widens nothing this grant did not permit. Ringleader
-  does not call it yet, so changing `nestedVirtualization` on an existing workstation still means
-  recreating it. It is granted now so that using it later does not ask you to apply this again,
+  action reaches, so `ModifyInstanceCpuOptions` widens nothing this grant did not permit,
 - `ssm:GetParameters` / `GetParameter` on `arn:aws:ssm:*::parameter/aws/service/*` — the
   AWS-owned public AMI parameters.
 
@@ -291,7 +295,7 @@ EGRESS_CONTROL=false ./deploy.sh   # the CloudFormation path, to opt out
 ```
 
 It grants exactly these actions and no more — the objects a policy compiles to, the routing
-that makes a workstation's traffic arrive at the proxy, the gateway's own reserved address,
+that makes a workstation's traffic arrive at the proxy, a reserved address for the gateway,
 and the reads that let Ringleader see what it wrote:
 
 | action | why |
@@ -302,10 +306,10 @@ and the reads that let Ringleader see what it wrote:
 | `ec2:UpdateSecurityGroupRuleDescriptionsIngress` | mark a rule on that group as Ringleader's own, so that it can revoke only the rules it wrote. It selects an existing rule and replaces its description text, expressing no protocol, port or address of its own: it cannot add, remove or widen a rule. Read the paragraph under this table before granting it |
 | `ec2:ModifyNetworkInterfaceAttribute` | move a running workstation onto the group its policy compiled to — and clear the source/destination check on the proxy's own interface, without which AWS silently drops every packet it forwards |
 | nine route-table and subnet writes (`CreateRouteTable`, `DeleteRouteTable`, `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable`, `DisassociateRouteTable`, `CreateSubnet`, `DeleteSubnet`) | steer a workstation's traffic at the proxy. An AWS route table is **per subnet**, so steering is per subnet rather than per workstation — which is what `create_governed_subnet` below exists to give it. Not a subnet per policy: one proxy serves many policies from one subnet, telling them apart by source address |
-| `ec2:DescribeSecurityGroupRules`, `ec2:DescribeRouteTables` | read back what Ringleader wrote, so a rule or route someone changed is reported rather than silently overwritten. On `*`, in a statement of their own: EC2 `Describe` actions take no resource-level scoping, so a VPC condition on them could never match |
-| `ec2:AllocateAddress`, `ec2:ReleaseAddress`, `ec2:AssociateAddress`, `ec2:DisassociateAddress`, `ec2:DescribeAddresses` | reserve one fixed public address for the gateway VM, so what your upstreams see does not change when Ringleader replaces that machine. Region-bounded only: an Elastic IP is account-level and belongs to no VPC when it is allocated |
+| `ec2:DescribeSecurityGroupRules`, `ec2:DescribeRouteTables` | read back what Ringleader wrote, so a rule or route someone changed is reported rather than silently overwritten. On `*`, in a statement of their own: neither action takes resource-level scoping, so a VPC condition on them could never match |
+| `ec2:AllocateAddress`, `ec2:ReleaseAddress`, `ec2:AssociateAddress`, `ec2:DisassociateAddress`, `ec2:DescribeAddresses` | for reserving one fixed public address for the gateway VM. Ringleader does not use these yet, so the gateway's public address changes when Ringleader replaces that machine. Region-bounded only: an Elastic IP is account-level and belongs to no VPC when it is allocated |
 
-**The description write is the one grant here that arrives ahead of the code that uses it.**
+**The description write also arrives ahead of the code that uses it.**
 The egress gateway's own group admits inbound management traffic on a TCP port range from
 `0.0.0.0/0`, and an operator who writes that same rule by hand writes something Ringleader
 cannot tell from its own. So Ringleader stamps every rule it writes with a description naming
@@ -324,9 +328,8 @@ create inside it rests on the service reference too: AWS's example policies do n
 scoped this way. If you bring your own network and name no VPC, the only bound is `allowed_regions`,
 which lets Ringleader manage security groups anywhere in those regions. With `allowed_regions` empty
 too, they are bounded only by the account. The reads and the Elastic IP actions take only the region
-bound, when you set one, for the reason their rows give: neither can be scoped to a VPC at all. On
-the Terraform route, the `egress_scope` output tells you which of the three you ended up with, so it
-is worth reading after an apply.
+bound, when you set one, for the reason their rows give. On the Terraform route, the `egress_scope`
+output tells you which of the three you ended up with, so it is worth reading after an apply.
 
 Ringleader compiles each distinct policy into **one** security group and attaches it to the
 workstations carrying that policy. That is not just tidiness: AWS caps a network interface at
@@ -932,11 +935,10 @@ It may also:
   which one an instance carries. Like the mutating lifecycle actions, these reach every instance in
   the account, bounded to `allowed_regions` (`AllowedRegion`) when you set it.
 
-Ringleader does not create these roles yet. The grant is for a feature that will create a
-workstation's role for a namespace admin, instead of the admin creating it by hand and naming its
-instance profile as `iamInstanceProfile` in the CloudIdentity's `spec.overrideProviderConfig`. That
-override keeps working. The actions are granted now so that using them later does not ask you to
-apply this again.
+Ringleader creates a workstation's role when a namespace admin declares `spec.serviceAccount` on the
+CloudIdentity, unless it sets `autoCreate: false`. The admin can instead create the role by hand and
+name its instance profile as `iamInstanceProfile` in the CloudIdentity's
+`spec.overrideProviderConfig`. One CloudIdentity cannot do both.
 
 **Nothing limits which managed policy is attached, `AdministratorAccess` included**, and IAM has no
 condition key that limits the trust policy a new role is created with. So this switch can reach

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "principalId": {
+      "type": "String",
+      "metadata": {
+        "description": "Object id of the service principal to grant the role to, the same one azuredeploy.json takes (az ad sp show --id <appId> --query id -o tsv)."
+      }
+    },
+    "roleName": {
+      "type": "String",
+      "defaultValue": "Ringleader Workstation Operator",
+      "metadata": {
+        "description": "The roleName you gave azuredeploy.json. This template's role takes that name followed by ' Machine Types'."
+      }
+    }
+  },
+  "variables": {
+    "machineTypesRoleName": "[concat(parameters('roleName'), ' Machine Types')]",
+    "roleDefinitionGuid": "[guid(subscription().id, variables('machineTypesRoleName'))]",
+    "roleAssignmentGuid": "[guid(subscription().id, parameters('principalId'), variables('roleDefinitionGuid'))]",
+    "actions": [
+      "Microsoft.Compute/skus/read"
+    ]
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Authorization/roleDefinitions",
+      "apiVersion": "2022-04-01",
+      "name": "[variables('roleDefinitionGuid')]",
+      "properties": {
+        "roleName": "[variables('machineTypesRoleName')]",
+        "description": "Lets Ringleader list the VM sizes this subscription may use in each region. Reads no resource.",
+        "type": "CustomRole",
+        "permissions": [
+          {
+            "actions": "[variables('actions')]",
+            "notActions": [],
+            "dataActions": [],
+            "notDataActions": []
+          }
+        ],
+        "assignableScopes": [
+          "[subscription().id]"
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[variables('roleAssignmentGuid')]",
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleDefinitionGuid'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleDefinitionGuid'))]",
+        "principalId": "[parameters('principalId')]",
+        "principalType": "ServicePrincipal"
+      }
+    }
+  ]
+}

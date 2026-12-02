@@ -190,6 +190,18 @@ run "the_default_role_can_grow_a_root_volume_and_read_its_state" {
   }
 }
 
+# The two reads behind the list of instance types a person picks from, asserted on the same output.
+run "the_default_role_can_list_instance_types_by_zone" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for action in ["ec2:DescribeInstanceTypes", "ec2:DescribeInstanceTypeOfferings"] : contains(output.actions_granted, action)
+    ])
+    error_message = "actions_granted does not list both instance-type reads on the defaults. Without the offerings read, the list covers the whole region and can name a type the workstation's availability zone does not offer."
+  }
+}
+
 # Turning nested virtualization on or off for an existing workstation, asserted on the same output.
 # The action reaches it through lifecycle_actions, the list the policy is built from.
 run "the_default_role_can_change_nested_virtualization" {
@@ -197,7 +209,7 @@ run "the_default_role_can_change_nested_virtualization" {
 
   assert {
     condition     = contains(output.actions_granted, "ec2:ModifyInstanceCpuOptions")
-    error_message = "actions_granted does not list ec2:ModifyInstanceCpuOptions on the defaults, so a later Ringleader that turns nestedVirtualization on or off for an existing workstation would ask every customer to apply this module again."
+    error_message = "actions_granted does not list ec2:ModifyInstanceCpuOptions on the defaults, so EC2 refuses to turn nestedVirtualization on or off for an existing workstation, and the only way to change it is to recreate the workstation."
   }
 }
 

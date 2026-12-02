@@ -33,6 +33,7 @@ from check_route_parity import (
     AWS_TF,
     AZURE_ARM,
     AZURE_ARM_FLOW_LOGS,
+    AZURE_ARM_MACHINE_TYPES,
     AZURE_TF,
     GCP_SH,
     GCP_TF,
@@ -538,6 +539,90 @@ class TheFlowLogTemplateIsSharedTheSameWay(Rejects):
         del doc["parameters"]["retentionDays"]
         srcs[AZURE_ARM_FLOW_LOGS] = json.dumps(doc, indent=2)
         self.assertRejected(srcs, "does not declare")
+
+
+class TheSubscriptionRoleReadsVmSizesAndNothingElse(Rejects):
+    """It is the one Azure grant that reaches past the resource group, so it is pinned and not only compared."""
+
+    def edited_template(self, change):
+        srcs = read_sources(REPO_ROOT)
+        doc = json.loads(srcs[AZURE_ARM_MACHINE_TYPES])
+        change(doc)
+        srcs[AZURE_ARM_MACHINE_TYPES] = json.dumps(doc, indent=2)
+        return srcs
+
+    @staticmethod
+    def role(doc):
+        return next(r for r in doc["resources"] if r["type"].endswith("/roleDefinitions"))["properties"]
+
+    def test_an_action_is_added_to_the_shared_list(self):
+        # Both routes pick this up, so a comparison alone would pass it.
+        self.assertRejected(
+            self.edited_template(lambda d: d["variables"]["actions"].append("Microsoft.Compute/virtualMachines/read")),
+            "variables.actions",
+        )
+
+    def test_the_arm_role_stops_using_the_shared_list(self):
+        self.assertRejected(
+            self.edited_template(lambda d: self.role(d)["permissions"][0].update(actions=["*/read"])),
+            "`permissions`",
+        )
+
+    def test_the_arm_role_gains_a_data_action(self):
+        self.assertRejected(
+            self.edited_template(lambda d: self.role(d)["permissions"][0].update(dataActions=["*"])),
+            "`permissions`",
+        )
+
+    def test_the_template_grants_a_second_role(self):
+        self.assertRejected(
+            self.edited_template(lambda d: d["resources"].append(dict(d["resources"][1]))), "resource types"
+        )
+
+    def test_the_terraform_role_writes_its_own_list(self):
+        self.assertRejected(
+            edited((AZURE_TF, "    actions = local.machine_types_template.variables.actions\n",
+                    '    actions = ["Microsoft.Compute/skus/read"]\n')),
+            "machine_types",
+        )
+
+    def test_the_terraform_role_gains_a_data_action(self):
+        self.assertRejected(
+            edited((AZURE_TF, "    actions = local.machine_types_template.variables.actions\n",
+                    "    actions = local.machine_types_template.variables.actions\n    data_actions = [\"*\"]\n")),
+            "data_actions",
+        )
+
+    def test_the_terraform_reads_another_template(self):
+        self.assertRejected(
+            edited((AZURE_TF, "../arm/azuredeploy-machinetypes.json\"))", "role.json\"))")), "machine_types_template"
+        )
+
+    def test_the_terraform_role_is_named_differently(self):
+        self.assertRejected(edited((AZURE_TF, '"${var.role_name} Machine Types"', '"${var.role_name} VM Sizes"')), "`name`")
+
+    def test_the_terraform_assigns_a_built_in_role_instead(self):
+        self.assertRejected(
+            edited((AZURE_TF, "  role_definition_id = azurerm_role_definition.machine_types[0].role_definition_resource_id\n",
+                    '  role_definition_name = "Reader"\n')),
+            "assigns itself",
+        )
+
+    def test_the_arm_route_assigns_a_built_in_role_instead(self):
+        def reader(doc):
+            assignment = next(r for r in doc["resources"] if r["type"].endswith("/roleAssignments"))
+            assignment["properties"]["roleDefinitionId"] = (
+                "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'acdd72a7-3385-48ef-bd42-f606fba81ae7')]"
+            )
+
+        self.assertRejected(self.edited_template(reader), "the assignment in")
+
+    def test_the_module_declares_another_role(self):
+        self.assertRejected(
+            edited((AZURE_TF, 'resource "azurerm_role_assignment" "machine_types" {',
+                    'resource "azurerm_role_definition" "extra" {\n}\n\nresource "azurerm_role_assignment" "machine_types" {')),
+            "extra",
+        )
 
 
 class TheGuardRefusesToReadNothing(Rejects):

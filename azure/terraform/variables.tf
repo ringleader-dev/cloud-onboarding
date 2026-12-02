@@ -45,7 +45,7 @@ variable "app_display_name" {
 #
 # An app registration is a tenant-wide object; the custom role is scoped to one resource group. So
 # the FIRST region creates the identity and every region after it reuses that one, deploying only
-# the role and the landing pad into its own group.
+# its own role and landing pad into its own group, and its own VM size role on the subscription.
 
 variable "create_identity" {
   type        = bool
@@ -107,7 +107,7 @@ variable "deployment_name" {
 variable "role_name" {
   type        = string
   default     = "Ringleader Workstation Operator"
-  description = "Display name of the custom least-privilege role."
+  description = "Display name of the custom least-privilege role. The role enable_machine_type_list adds takes this name followed by \" Machine Types\". A custom role's display name is unique per Entra directory, so a second region or a second organization needs another one."
 }
 
 # --- Per-workstation runtime identities (on by default) ---------------------
@@ -124,6 +124,27 @@ variable "enable_workstation_identities" {
     capability no standard role grants by default. Scoped to this one resource group.
 
     Left off, the feature fails closed with a 403; nothing else is affected.
+  EOT
+}
+
+# --- The VM size list (on by default) ---------------------------------------
+
+variable "enable_machine_type_list" {
+  type        = bool
+  default     = true
+  description = <<-EOT
+    Let Ringleader list the VM sizes your subscription may use in a region, so that a person
+    creating a workstation picks a size the subscription is allowed to use. On by default; set
+    false to opt out.
+
+    It adds a second custom role, named role_name followed by " Machine Types", that holds
+    Microsoft.Compute/skus/read and nothing else. Azure lists VM sizes per subscription and not per
+    resource group, so this role is assigned on the SUBSCRIPTION. It is the one grant here that
+    reaches outside the resource group, and it reads no resource.
+
+    Whoever applies it needs to create a role and a role assignment on the subscription, which
+    Owner and User Access Administrator both allow. With only the resource group, set this false.
+    Ringleader then shows no list, and people type a VM size or take the default.
   EOT
 }
 

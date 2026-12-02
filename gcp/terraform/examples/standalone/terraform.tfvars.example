@@ -59,11 +59,10 @@ network_cidr = "10.80.0.0/16"
 
 # Let Ringleader manage the VPC firewall rules an egress policy compiles to, and the static
 # route that steers a workstation's traffic at the DNS / HTTPS proxy. Grants a custom role with
-# compute.firewalls.*, compute.routes.* and compute.networks.updatePolicy -- ten permissions
-# -- and nothing else. It restricts
-# nothing until you declare an egress policy on a workstation. It is also what lets Ringleader
-# write the firewall rule that admits SSH to its workstations. GCP's own FQDN filtering is a
-# separate, documented opt-in; see gcp/README.md.
+# compute.firewalls.*, compute.routes.*, compute.networks.updatePolicy and compute.addresses.* --
+# fourteen permissions -- and nothing else. It restricts nothing until you declare an egress policy
+# on a workstation. It is also what lets Ringleader write the firewall rule that admits SSH to its
+# workstations. GCP's own FQDN filtering is a separate, documented opt-in; see gcp/README.md.
 # enable_egress_control = false
 
 # An empty range (the 241st /24 of network_cidr) carved beside the workstations subnet. NOTHING is

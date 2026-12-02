@@ -40,14 +40,16 @@ account. More on the trust model: <https://docs.ringleader.dev/cloud-onboarding/
 
 | Cloud | Boundary | What you create | Assets |
 |---|---|---|---|
-| **[Google Cloud](gcp/)** | one **project** | a least-privilege **service account** + three project roles + a **Workload Identity Federation** trust | [`terraform/`](gcp/terraform/), [`gcloud/`](gcp/gcloud/) |
-| **[Microsoft Azure](azure/)** | one **resource group** | an Entra app + service principal, a **custom role narrower than Contributor**, and a **federated identity credential** | [`terraform/`](azure/terraform/), [`arm/`](azure/arm/) |
+| **[Google Cloud](gcp/)** | one **project** | a least-privilege **service account** + four project roles + a **Workload Identity Federation** trust | [`terraform/`](gcp/terraform/), [`gcloud/`](gcp/gcloud/) |
+| **[Microsoft Azure](azure/)** | one **resource group**, plus the **subscription's** list of VM sizes | an Entra app + service principal, a **custom role narrower than Contributor**, a role that lists VM sizes, and a **federated identity credential** | [`terraform/`](azure/terraform/), [`arm/`](azure/arm/) |
 | **[AWS](aws/)** | one **account** (optionally one **region**) | an **IAM OIDC provider** + a least-privilege **IAM role**, assumed keyless via `AssumeRoleWithWebIdentity` | [`terraform/`](aws/terraform/), [`cloudformation/`](aws/cloudformation/) |
 
 Each onboarding grants Ringleader a scoped identity inside **one billing/RBAC
-boundary** and nothing else: no `owner`/`editor` on GCP, narrower than **Contributor**
-on Azure, no account admin on AWS. On all three clouds one switch, on by default, lets
-Ringleader grant more than that inside the boundary; see
+boundary**: no `owner`/`editor` on GCP, narrower than **Contributor**
+on Azure, no account admin on AWS. One grant reaches past that boundary. On Azure, Ringleader may
+read the [list of VM sizes](azure/README.md#optional-the-list-of-vm-sizes) for the whole
+subscription. You can turn that off. On all three clouds one switch, on by default, lets Ringleader
+grant access inside the boundary that goes beyond its own role; see
 [what a workstation itself can do](#what-a-workstation-itself-can-do-in-your-cloud). All three
 are **keyless**.
 
@@ -309,6 +311,7 @@ Everything else is on.
 | **Governed subnet** | an empty subnet for the workstations that gateway governs. On by default on AWS and Azure, **off on GCP**, which governs by network tag instead | `create_governed_subnet` | `CREATE_GOVERNED_SUBNET`, `GOVERNED_CIDR` (GCP) | no |
 | **Egress control** | Ringleader may create and maintain the firewall objects an egress policy compiles to, the routes that steer traffic at the gateway, and the gateway VM itself | `enable_egress_control` | `EGRESS_CONTROL` | only if you declare a policy naming hostnames, which builds the gateway VM |
 | **Workstation identities** | Ringleader may create per-user identities and bind roles to them | `enable_workstation_identities` | `WORKSTATION_IDENTITIES` | no |
+| **VM size list** (Azure) | Ringleader may read which VM sizes your subscription may use in a region, so people pick a size it is allowed to use. It is a role on the **subscription**, so applying it needs rights there. See [the Azure README](azure/README.md#optional-the-list-of-vm-sizes). AWS and GCP include an equivalent read in their base grant | `enable_machine_type_list` | `MACHINE_TYPE_LIST` | no |
 | **Artifact storage** | Ringleader may hold artifact payloads — sealed agent-session transcripts, workflow file outputs, files a box publishes — in a bucket, container or storage account **in your own account** instead of in Ringleader's | `enable_artifact_storage`, and `artifact_storage_bucket` / `artifact_storage_account_name` to name one of yours | `ARTIFACT_STORAGE`, `ARTIFACT_STORAGE_BUCKET` / `ARTIFACT_STORAGE_ACCOUNT` | only the storage itself, and only once payloads land in it |
 | **Workstation-to-workstation** (GCP) | boxes on the subnet can reach each other | `allow_internal_traffic` | `ALLOW_INTERNAL` | no |
 | **Flow logs**, **off by default** | records the traffic in the network this onboarding creates, for compliance scans that expect flow logs on every network. Each cloud's README says where the records go and who can read them | `create_flow_logs` | `CREATE_FLOW_LOGS` | yes, per GB of records collected and stored |
@@ -356,9 +359,9 @@ says.
 
 ### Already onboarded on the old defaults?
 
-These switches used to default to **off**. Re-applying an existing configuration will now
-create the landing pad and widen the grant unless you say otherwise. To keep exactly what you
-have today:
+Some of these switches used to default to **off**, and others are new. Re-applying an existing
+configuration creates the landing pad and widens the grant unless you say otherwise. To keep exactly
+what you have today:
 
 ```hcl
 create_network                = false   # or leave true if you already use this module's network
@@ -367,6 +370,7 @@ create_gateway_subnet         = false
 create_governed_subnet        = false   # AWS and Azure; already off on GCP
 enable_egress_control         = false
 enable_workstation_identities = false
+enable_machine_type_list      = false   # Azure only
 enable_artifact_storage       = false
 allow_internal_traffic        = false   # GCP only
 secondary_ssh_source_ranges   = []

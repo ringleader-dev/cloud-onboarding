@@ -2,8 +2,8 @@
 
 For teams that prefer ARM / the portal over Terraform. Because the Entra **app
 registration** and its **federated credential** are Microsoft Graph directory
-objects (not ARM resources), the ARM templates here cover the **custom role + its
-assignment** and the optional **network landing pad**; the app + service principal
+objects (not ARM resources), the ARM templates here cover the **custom roles + their
+assignments** and the optional **network landing pad**; the app + service principal
 + federated credential are created with `az`. [`deploy.sh`](deploy.sh) does all of
 it in one idempotent run.
 
@@ -12,10 +12,11 @@ it in one idempotent run.
 | File | What it is |
 |---|---|
 | [`azuredeploy.json`](azuredeploy.json) | ARM template: the custom least-privilege role definition + a role assignment, scoped to the resource group. Deploy at **resource-group scope**. Takes the service-principal **object id** as `principalId`. It is the single source of the action list — the [Terraform module](../terraform/) deploys this same file. |
+| [`azuredeploy-machinetypes.json`](azuredeploy-machinetypes.json) | ARM template: the **optional** role that lets Ringleader list VM sizes, and its assignment. Deploy it at **subscription scope**, because Azure lists VM sizes per subscription and not per resource group. The role holds `Microsoft.Compute/skus/read` and nothing else. The [Terraform module](../terraform/) takes its action list from this file. |
 | [`azuredeploy-network.json`](azuredeploy-network.json) | ARM template: the **optional** landing pad (a VNet, the `workstations` subnet, a NAT gateway and an NSG per subnet), with inbound rules only for the CIDRs you name. Outputs `subnetId`, `governedSubnetId`, `additionalGovernedSubnetIds` and `gatewaySubnetId`. Deploy at resource-group scope, after `azuredeploy.json`. |
 | [`azuredeploy-flowlogs.json`](azuredeploy-flowlogs.json) | ARM template: the **optional** VNet flow log and the storage account it writes to. Deploy it into the **Network Watcher's resource group**, never into the one the role is scoped to. The [Terraform module](../terraform/) deploys this same file. |
 | [`azuredeploy.parameters.example.json`](azuredeploy.parameters.example.json) | Example parameters file. |
-| [`deploy.sh`](deploy.sh) | End-to-end wrapper: creates the app + SP + OIDC federated credential with `az`, then deploys the template. |
+| [`deploy.sh`](deploy.sh) | End-to-end wrapper: creates the app + SP + OIDC federated credential with `az`, then deploys the templates. |
 
 ## Quick start (recommended)
 
@@ -34,8 +35,30 @@ Env vars: `RG`, `ISSUER_URL`, `ORG_UID` (required); `APP_NAME`
 (`ringleader-workstations`), `ROLE_NAME` (`Ringleader Workstation Operator`),
 `ROLE_DEPLOYMENT_NAME` (`azuredeploy`) and `NETWORK_DEPLOYMENT_NAME`
 (`ringleader-onboarding-network`), the two ARM deployment records whose names are
-otherwise fixed; `WORKSTATION_IDENTITIES` (`1` to also grant the per-workstation
-runtime-identity actions — see [`../README.md`](../README.md) before turning it on).
+otherwise fixed; `WORKSTATION_IDENTITIES` (`1`, which also grants the per-workstation
+runtime-identity actions; `0` skips them, and [`../README.md`](../README.md) says what they allow);
+`MACHINE_TYPE_LIST` (`1`, described next).
+
+## The list of VM sizes
+
+`deploy.sh` ends by deploying `azuredeploy-machinetypes.json` on the subscription. It lets Ringleader
+show the VM sizes your subscription may use in a region, so that people pick a size it is allowed to
+use.
+
+**This step needs rights on the subscription**: Owner, or Contributor and User Access Administrator
+together. The steps before it need no role on the whole subscription. Without those rights, set
+`MACHINE_TYPE_LIST=0`, and people type a VM size or take the default.
+
+If Azure refuses the step, everything before it is in place and the values to hand back are already
+printed. If you get the rights, run `deploy.sh` again with the same variables. Otherwise an Owner of
+the subscription can run the `az deployment sub create` command in
+[Deploy the template by itself](#deploy-the-template-by-itself). To go without the list, set
+`MACHINE_TYPE_LIST=0` on later runs.
+
+Setting `0` does not remove a role an earlier run created.
+[`../README.md`](../README.md#optional-the-list-of-vm-sizes) says how to.
+
+## A second organization
 
 A second Ringleader organization sharing this resource group sets `APP_NAME`,
 `ROLE_NAME`, the two deployment names and `NAME_PREFIX` on its FIRST run: this script
@@ -216,6 +239,19 @@ az deployment group create \
   --parameters principalId="$SP_OBJECT_ID"
 ```
 
+For the list of VM sizes, deploy the other role on the subscription. It takes the rights
+[the list of VM sizes](#the-list-of-vm-sizes) names. Pass the `roleName` you gave `azuredeploy.json`,
+or the default shown here if you gave none. Keep the region in the deployment's name, because Azure
+refuses to use one subscription deployment's name from a second region:
+
+```bash
+az deployment sub create \
+  --location <region> \
+  --name ringleader-machine-types-<region> \
+  --template-file azuredeploy-machinetypes.json \
+  --parameters principalId="$SP_OBJECT_ID" roleName="Ringleader Workstation Operator"
+```
+
 Then add the federated credential yourself:
 
 ```bash
@@ -238,11 +274,15 @@ az role definition list --name "Ringleader Workstation Operator" \
 
 ## Editing this template
 
-The [Terraform module](../terraform/) deploys this same file through
+This is about `azuredeploy.json` and `azuredeploy-flowlogs.json`. Terraform never deploys
+`azuredeploy-machinetypes.json`. It reads the `actions` list out of that file and declares the role
+itself, because `terraform destroy` cannot remove what a subscription deployment created.
+
+The [Terraform module](../terraform/) deploys `azuredeploy.json` through
 `azurerm_resource_group_template_deployment`, which compares the file against the
 **normalized copy Azure stores and echoes back**. Anything Azure rewrites becomes a
-permanent `terraform plan` diff — a step that reports changes on every run, forever, is a
-step whose real changes nobody notices. So the template is written in the form Azure
+permanent `terraform plan` diff, and nobody notices the real changes in a step that reports changes
+on every run. So the template is written in the form Azure
 stores, and edits must keep it that way:
 
 - **no top-level `metadata` block** — Azure drops it. Describe the template here instead.

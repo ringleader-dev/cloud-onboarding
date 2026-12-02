@@ -38,6 +38,13 @@ org_uid               = "0192f5bf-af83-7178-8d0a-f1c7aea06bde"
 # -- still scoped to this one resource group.
 # enable_workstation_identities = false
 
+# Let Ringleader list the VM sizes your subscription may use in a region, so that people pick a
+# size it is allowed to use. Adds a role holding Microsoft.Compute/skus/read and nothing else, assigned on the
+# SUBSCRIPTION, because Azure lists VM sizes per subscription and not per resource group. Applying it
+# needs Owner or User Access Administrator on the subscription. If you have neither, uncomment this,
+# and people type a VM size or take the default.
+# enable_machine_type_list = false
+
 # Let Ringleader manage the NSGs an egress policy compiles to, and the route tables and subnets
 # that steer traffic at the DNS / HTTPS proxy. Adds twenty-three actions to the custom role, still
 # scoped to this resource group. It restricts no outbound traffic until you declare an egress
@@ -101,12 +108,15 @@ region_indexes = {
 # registration is tenant-wide while the custom role is scoped to ONE resource group, so a second
 # region left on the defaults mints a SECOND app registration -- a second client id to hand back,
 # and neither identity able to act in the other's group. The first region creates the identity;
-# every region after it reuses that one and deploys only the role and the landing pad into its own
-# group. Both ids come from the FIRST region's outputs.
+# every region after it reuses that one, and deploys only its own role and landing pad into its own
+# group, and its own VM size role on the subscription. Both ids come from the FIRST region's outputs.
+# role_name has to differ in each region, because a custom role's display name is unique per Entra
+# directory.
 #
 # create_identity              = false
 # existing_client_id           = "00000000-0000-0000-0000-000000000000"  # terraform output target_app_client_id
 # existing_principal_object_id = "00000000-0000-0000-0000-000000000000"  # terraform output service_principal_object_id
+# role_name                    = "Ringleader Workstation Operator westeurope"
 
 # OFF BY DEFAULT. Uncomment to turn it on.
 #

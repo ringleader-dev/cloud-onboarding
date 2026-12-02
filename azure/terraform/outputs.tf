@@ -68,7 +68,7 @@ output "additional_governed_subnet_ids" {
 }
 
 output "role_extras_granted" {
-  description = "Optional action sets folded into the custom role, for audit. The base action list is in ../arm/azuredeploy.json."
+  description = "Optional action sets granted beside the base action list, for audit. All are folded into the custom role on the resource group except the VM size list, which is a role of its own on the subscription. The base action list is in ../arm/azuredeploy.json."
   value = concat(
     var.enable_workstation_identities ? ["Microsoft.ManagedIdentity CRUD + assign, Microsoft.Authorization roleAssignments -- workstation runtime identities"] : [],
     var.enable_egress_control ? ["Microsoft.Network/networkSecurityGroups (+ securityRules) and routeTables (+ routes) read/write/delete and join/action, plus virtualNetworks/subnets/write and delete, natGateways/read, and applicationSecurityGroups read/write/delete with joinIpConfiguration/action and joinNetworkSecurityRule/action -- egress control"] : [],
@@ -79,6 +79,7 @@ output "role_extras_granted" {
     # with its public IP if it had taken one. Built-in Contributor covers it; a narrower role must
     # name it. See ../README.md, "Optional: egress control".
     var.enable_egress_control ? ["Microsoft.Resources/subscriptions/resourcegroups/resources/read -- the leaked-gateway sweep's object listing"] : [],
+    var.enable_machine_type_list ? ["${join(", ", local.machine_types_template.variables.actions)} on the SUBSCRIPTION, in a role of its own -- the list of VM sizes"] : [],
     var.enable_artifact_storage ? ["Microsoft.Storage/storageAccounts (+ blobServices, + containers) read, blobServices/generateUserDelegationKey/action, and the four blobs DATA actions read/write/delete/add -- artifact storage. NOT listKeys and NOT listAccountSas: an account key is a long-lived static credential and nothing here issues one."] : [],
     var.enable_artifact_storage && var.artifact_storage_account_name == "" ? ["Microsoft.Storage storageAccounts write/delete, managementPolicies read/write, blobServices write, and containers write/delete -- artifact storage, MANAGED width only"] : [],
   )

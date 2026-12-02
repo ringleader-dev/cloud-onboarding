@@ -12,10 +12,10 @@
 # gateway and private route table, the public subnet the DNS / HTTPS proxy VM for
 # hostname-level egress control runs in, egress control itself (letting Ringleader manage
 # the security groups that restrict where workstations may connect), and workstation IAM
-# roles, which Ringleader does not create yet.
+# roles, which Ringleader creates for the workstations you declare one for.
 #
-# The defaults grant what Ringleader needs today, and a few actions it will use soon, so turning
-# one on later does not mean a second onboarding pass. Only the NAT gateway costs money; see
+# The defaults grant what Ringleader needs today, and some actions it does not use yet, so that using
+# one later does not mean a second onboarding pass. Only the NAT gateway costs money; see
 # variables.tf for what each one does and the README for how to switch any of them off.
 #
 # Keyless throughout: no IAM user, no access key. Revoke by removing the OIDC provider
@@ -46,6 +46,7 @@ locals {
     "ec2:DescribeInstances",
     "ec2:DescribeInstanceStatus",
     "ec2:DescribeInstanceTypes",
+    "ec2:DescribeInstanceTypeOfferings",
     "ec2:DescribeImages",
     "ec2:DescribeSubnets",
     "ec2:DescribeSecurityGroups",
@@ -64,13 +65,13 @@ locals {
   # Ringleader's own end-to-end suite makes against an account onboarded from this module.
   #
   # It sits in a statement of its OWN, apart from the reads above, so that it can take the same
-  # region bound as the mutating actions. EC2 Describe* supports no resource-level permissions, so
-  # unbounded on "*" it would return the user-data of every instance in the account -- including,
-  # where you set allowed_regions, instances in regions this role may not otherwise touch at all,
-  # whose user-data is none of Ringleader's business and may hold secrets of yours. Bounded with
-  # the mutating actions it reaches only instances the role already holds StopInstances +
-  # ModifyInstanceAttribute + StartInstances over, which can REWRITE the bytes it merely reads, so
-  # it widens nothing this grant did not already permit.
+  # region bound as the mutating actions. The statement is on "*", so unbounded it would return the
+  # user-data of every instance in the account -- including, where you set allowed_regions, instances
+  # in regions this role may not otherwise touch at all, whose user-data is none of Ringleader's
+  # business and may hold secrets of yours. Bounded with the mutating actions it reaches only
+  # instances the role already holds StopInstances + ModifyInstanceAttribute + StartInstances over,
+  # which can REWRITE the bytes it merely reads, so it widens nothing this grant did not already
+  # permit.
   user_data_read_actions = [
     "ec2:DescribeInstanceAttribute",
   ]
@@ -100,8 +101,8 @@ locals {
   # once, in your own account, and an action added later would ask you to apply it again.
   #
   # ModifyInstanceCpuOptions turns NESTED VIRTUALIZATION on or off for an existing workstation. EC2
-  # accepts it only on a stopped instance, so using it means stopping the workstation, turning
-  # nested virtualization on or off and starting it again. The same call can also change how many
+  # accepts it only on a stopped instance. When you change nestedVirtualization, Ringleader stops the
+  # workstation, makes the change and starts it again. The same call can also change how many
   # CPU cores and threads per core are active, never above the instance type's default. EC2 charges
   # the same for the instance either way. The exception is Windows or SQL Server from a
   # license-included image, whose license can be billed per active vCPU. RunInstances can already
@@ -109,9 +110,8 @@ locals {
   # the user-data of any instance this action reaches, so ModifyInstanceCpuOptions widens nothing
   # this grant did not permit. It takes the same region bound as the actions around it.
   #
-  # Ringleader does not call ModifyInstanceCpuOptions yet, so changing nestedVirtualization on an
-  # existing workstation still means recreating it. It is granted now because a landing pad is
-  # applied once, in your own account, and an action added later would ask you to apply it again.
+  # Without ModifyInstanceCpuOptions, EC2 refuses that change. The workstation keeps running unchanged,
+  # and you have to recreate it to change nestedVirtualization.
   lifecycle_actions = [
     "ec2:RunInstances",
     "ec2:TerminateInstances",
@@ -131,8 +131,7 @@ locals {
   # workstation_identity_path in this account. Roles you created there by hand are within reach
   # too.
   #
-  # Ringleader does not make these calls yet. They are granted now because a landing pad is
-  # applied once, in your own account, and an action added later would ask you to apply it again.
+  # Ringleader makes these calls when a CloudIdentity declares spec.serviceAccount.
   #
   # Nothing limits which managed policy Ringleader attaches, AdministratorAccess included, and IAM
   # has no condition key that limits the trust policy a new role is created with. So this grant
@@ -361,7 +360,7 @@ locals {
     "ec2:DeleteSubnet",
   ]
 
-  # The gateway's own reserved address. In a list of its own for the same reason the others are:
+  # For the gateway's own reserved address. In a list of its own for the same reason the others are:
   # the actions_granted output is built from these lists, and an action declared only inside the
   # statement below is an action that output silently understates.
   egress_address_actions = [
@@ -373,12 +372,12 @@ locals {
   ]
 
   # The two reads the reconciler and its sweep need, in their own list because they cannot go
-  # in the statement above. EC2's Describe actions support no resource-level permissions, so
-  # `ec2:Vpc` is simply absent from the request context and a condition on it can never match:
-  # granting them there reads correctly and denies at runtime. AWS documents this in as many
-  # words -- "the Describe actions do not support resource-level permissions, so you must
-  # specify them in a separate statement without conditions". The region condition is fine
-  # (`aws:RequestedRegion` is global and present on every request); only the VPC one is not.
+  # in the statement above. Neither supports resource-level permissions, so `ec2:Vpc` is simply
+  # absent from the request context and a condition on it can never match: granting them there reads
+  # correctly and denies at runtime. AWS documents this in as many words -- "the Describe actions do
+  # not support resource-level permissions, so you must specify them in a separate statement without
+  # conditions". The region condition is fine (`aws:RequestedRegion` is global and present on every
+  # request); only the VPC one is not.
   egress_describe_actions = [
     "ec2:DescribeSecurityGroupRules",
     "ec2:DescribeRouteTables",
@@ -515,11 +514,11 @@ resource "aws_iam_role" "ringleader" {
 }
 
 # 3. The permissions policy: the EC2 actions the workstation lifecycle drives, and nothing
-#    account-broad. Describe* actions do not support resource-level scoping, so they are on
-#    "*"; the mutating actions are on "*" too (RunInstances touches many resource types) but
-#    are optionally bounded to allowed_regions -- and so is the ONE read that returns an
-#    instance's user-data, which is why it is a statement apart from the other reads. The SSM
-#    read is the public-parameter AMI resolve (spec.image.distribution/version maps to a
+#    account-broad. The Describe* actions are on "*", and all but DescribeInstanceAttribute
+#    support nothing narrower; the mutating actions are on "*" too (RunInstances touches many
+#    resource types) but are optionally bounded to allowed_regions -- and so is the ONE read that
+#    returns an instance's user-data, which is why it is a statement apart from the other reads. The
+#    SSM read is the public-parameter AMI resolve (spec.image.distribution/version maps to a
 #    resolve:ssm:/aws/service/... alias).
 #
 # Scoped by region rather than by resource tag, deliberately. Tag-scoping RunInstances
@@ -725,11 +724,10 @@ data "aws_iam_policy_document" "permissions" {
     }
   }
 
-  # A reserved address for the egress gateway, so the address your upstreams see does not change
-  # underneath them. Without one the gateway leaves on the subnet's auto-assigned address, and
-  # Ringleader replaces that machine when it fails health -- so anything you allowlisted upstream
-  # would break at the worst moment. Reserving one is Ringleader's job because Ringleader is what
-  # creates and replaces the machine.
+  # A reserved address for the egress gateway. Ringleader does not use these actions yet: the gateway
+  # leaves on the subnet's auto-assigned address, which changes when Ringleader replaces that machine,
+  # so an upstream that allowlists the address has to be updated. They are granted now so that
+  # reserving one later does not ask you to apply this again.
   #
   # Bounded by REGION and not by VPC: an Elastic IP is an account-level resource and is not
   # associated with a VPC at allocation time, so an ec2:Vpc condition on AllocateAddress can never

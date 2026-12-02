@@ -1,12 +1,12 @@
 # GCP onboarding — Terraform module
 
 A reusable module that creates, in one of your projects: a least-privilege
-service account, three predefined roles, and a **Workload Identity Pool +
+service account, three predefined roles, a small custom role, and a **Workload Identity Pool +
 OIDC provider** trusting Ringleader's per-org issuer — plus, optionally, a
 network landing pad (egress via Cloud NAT; inbound SSH only from the CIDRs you name,
 and a **secondary SSH port** only if you ask for one).
 
-The three roles are `roles/compute.instanceAdmin.v1`, `roles/compute.networkUser` and
+The three predefined roles are `roles/compute.instanceAdmin.v1`, `roles/compute.networkUser` and
 `roles/iam.serviceAccountUser`. The last one is required, not optional: a workstation VM
 runs as a service account (the one its CloudIdentity names, a role-less one Ringleader
 creates, or the project's default compute one when the project refuses that create) and
@@ -39,7 +39,7 @@ Terraform. A ready-to-apply root is in [`examples/standalone/`](examples/standal
 | `network_cidr` | **none — required with a landing pad** | The `/16` every subnet below is carved out of. There is deliberately no default: a subnet's range is force-new, so guessing would destroy the subnet your workstations are in. `10.80.0.0/16` for a new landing pad (GCP's block is `10.80`–`10.89`, clear of AWS's `10.60`–`10.69` and Azure's `10.70`–`10.79`); `10.60.0.0/16` reproduces what this module created before it derived anything, so an existing landing pad plans as a no-op. |
 | `subnet_cidr` | `null` → first `/20` of `network_cidr` | Primary range for the optional subnet. An override; unset it follows `network_cidr`. |
 | `additional_regions` | `{}` | More regions in the **same global VPC**, as `region => subnet CIDR`. Each also gets its own Cloud Router and Cloud NAT, since both are regional. GCP refuses overlapping ranges, so a mistake fails the apply. Nothing derives these from `network_cidr` — keep them inside it. |
-| `enable_egress_control` | **`true`** | Let Ringleader manage the firewall rules an egress policy compiles to, **and** the static route that steers traffic at the DNS / HTTPS proxy. Grants a **custom role** with `compute.firewalls.*`, `compute.routes.*` and `compute.networks.updatePolicy` (ten permissions), deliberately not `roles/compute.securityAdmin`, which reaches further. Restricts nothing until you declare a policy. Also lets Ringleader write the firewall rule that admits SSH to its workstations. GCP-native FQDN filtering is a separate, documented opt-in; see `gcp/README.md`. |
+| `enable_egress_control` | **`true`** | Let Ringleader manage the firewall rules an egress policy compiles to, **and** the static route that steers traffic at the DNS / HTTPS proxy. Grants a **custom role** with `compute.firewalls.*`, `compute.routes.*`, `compute.networks.updatePolicy` and `compute.addresses.*` (fourteen permissions), deliberately not `roles/compute.securityAdmin`, which reaches further. Restricts nothing until you declare a policy. Also lets Ringleader write the firewall rule that admits SSH to its workstations. GCP-native FQDN filtering is a separate, documented opt-in; see `gcp/README.md`. |
 | `egress_role_id` | `ringleaderEgressControl` | Id of that custom role. GCP reserves a deleted custom-role id for 7 days, so a quick re-apply after a destroy may need a different one. |
 | `enable_artifact_storage` | **`true`** | Let Ringleader hold artifact payloads — sealed agent-session transcripts, workflow file outputs, files a box publishes — in a bucket in **this project** rather than in Ringleader's own. Grants a **custom role** with `storage.buckets.get` and `storage.objects.*`, plus `storage.buckets.update`/`delete` on the managed width, bound by an IAM **condition** to buckets named `ringleader-*`. Never `setIamPolicy`, never `hmacKeys.*`, never `buckets.list`. Writes nothing until a Ringleader namespace declares a `Storage` naming a bucket. |
 | `artifact_storage_bucket` | `""` (managed) | Name a bucket **you** created and the grant narrows to object access on that one bucket, bound on the bucket rather than on the project, with no bucket create, update or delete at all — its location, lifecycle and default encryption key stay yours. Empty takes the managed width, where Ringleader creates and converges its own `ringleader-*` buckets. |

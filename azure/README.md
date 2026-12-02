@@ -1,8 +1,9 @@
 # Onboarding Microsoft Azure
 
 Let a Ringleader control plane run **workstation VMs** in **one of your Azure resource
-groups** using a **custom role narrower than built-in Contributor**, scoped to that one
-resource group, and a **keyless** federation trust — no client secret.
+groups**. It uses a **custom role narrower than built-in Contributor**, scoped to that one
+resource group, and a **keyless** federation trust with no client secret. A second, optional role
+on the subscription lets it [list VM sizes](#optional-the-list-of-vm-sizes) and nothing else.
 
 ## The model
 
@@ -16,6 +17,7 @@ Federated Identity Credential on YOUR Entra app
   |               audience = api://AzureADTokenExchange)
   v
 service principal  ->  custom role (VM / disk / NIC / public-IP / subnet-join only)
+  |                    + a role that lists the subscription's VM sizes
   v
 creates / manages / deletes workstation VMs in ONE resource group
 ```
@@ -39,6 +41,14 @@ Ringleader gives you two values:
 You also need an **existing resource group** you own (the role is scoped to it; these
 assets do not create it) and rights to create an app registration in your Entra tenant.
 
+On the defaults you also need rights to create a role on the **subscription**, for the
+[list of VM sizes](#optional-the-list-of-vm-sizes). **Owner** is enough on both paths. On Terraform,
+**User Access Administrator** is enough for this role. `deploy.sh` also creates a deployment on the
+subscription, so there it takes **Contributor** as well.
+
+If you own only the resource group, turn that list off. You still need someone with Contributor or
+Owner on the subscription to register the feature below, once.
+
 ### Register one subscription feature first
 
 Register **`Microsoft.Compute/UseStandardSecurityType`** on the subscription. Ringleader
@@ -60,13 +70,13 @@ create returns `SkuNotAvailable`.
 
 | Path | Creates | Use when |
 |---|---|---|
-| **[Terraform](terraform/)** | app + SP + FIC + custom role + assignment (+ optional network), end to end | you manage infra as code |
-| **[ARM](arm/)** | the custom role + assignment, plus the optional network landing pad (the app + SP + FIC are created with `az` first) | you prefer ARM / the portal |
+| **[Terraform](terraform/)** | app + SP + FIC + custom roles + assignments (+ optional network), end to end | you manage infra as code |
+| **[ARM](arm/)** | the custom roles + assignments, plus the optional network landing pad (the app + SP + FIC are created with `az` first) | you prefer ARM / the portal |
 
 The Entra **app registration** and its **federated credential** are Microsoft Graph
 directory objects, not ARM resources, so an ARM template cannot create them. The ARM
-path therefore creates the app + SP + FIC with `az`, then deploys the role + assignment
-as a template. Terraform does the whole thing (the `azuread` provider talks to Graph
+path therefore creates the app + SP + FIC with `az`, then deploys the roles + assignments
+as templates. Terraform does the whole thing (the `azuread` provider talks to Graph
 directly).
 
 ### ARM quick start (recommended for non-Terraform users)
@@ -168,6 +178,40 @@ still the power to hand out access inside that boundary.
 
 Set `enable_workstation_identities = true` (Terraform) or run `deploy.sh` with
 `WORKSTATION_IDENTITIES=1` (ARM). Left off, the feature fails closed with a `403`.
+
+## Optional: the list of VM sizes
+
+When a person creates a workstation, Ringleader shows the VM sizes your subscription may use in the
+workstation's region, so that they pick a size the subscription is allowed to use. A listed size can
+still fail to create when the region is out of capacity or you are over quota. Ringleader calls a VM
+size a machine type, which is where the role and the switch below get their names.
+
+To read the list, Ringleader needs `Microsoft.Compute/skus/read`. Azure lists VM sizes per
+subscription and not per resource group, so a role assigned on your resource group does not cover
+it. This onboarding therefore creates a second custom role, on the **subscription**, named after the
+first: `Ringleader Workstation Operator Machine Types`.
+
+That role holds the one action. The same action also lists Azure's disk, snapshot and availability
+set types, and Ringleader uses only the VM sizes. It reads no resource in your subscription and
+changes nothing. It is the only thing Ringleader is granted outside the resource group.
+
+It is **on by default**, so applying a newer version of this onboarding over an earlier one creates
+it too. Without the rights that [Before you start](#before-you-start) names, that apply fails on
+this role and leaves the rest in place. To leave the role out, set `enable_machine_type_list = false`
+(Terraform) or run `deploy.sh` with `MACHINE_TYPE_LIST=0` (ARM). Ringleader then shows no list, and
+people type a VM size or take the default. Workstations work the same either way.
+
+Turning it off later removes the role on Terraform. `deploy.sh` removes nothing, so delete the role
+yourself. Delete it too before you move from `deploy.sh` to Terraform, because both create it under
+the same name and Azure refuses the second one. Put your `ROLE_NAME` in place of the default if you
+set one:
+
+```bash
+SUBSCRIPTION="/subscriptions/$(az account show --query id -o tsv)"
+ROLE="Ringleader Workstation Operator Machine Types"
+az role assignment delete --role "$ROLE" --scope "$SUBSCRIPTION"
+az role definition delete --name "$ROLE" --scope "$SUBSCRIPTION"
+```
 
 ## Optional: egress control
 
@@ -769,12 +813,19 @@ Set `create_identity = false` in every region after the first and pass the first
 create_identity              = false
 existing_client_id           = "…"   # first region: terraform output target_app_client_id
 existing_principal_object_id = "…"   # first region: terraform output service_principal_object_id
+role_name                    = "Ringleader Workstation Operator westeurope"
 ```
+
+`role_name` has to differ because a custom role's display name is unique across the whole Entra
+directory. With the first region's name, Azure refuses the second apply with
+`RoleDefinitionWithSameNameExists`. On the ARM path, set a new `ROLE_NAME` in each region and keep
+`APP_NAME` the same, so that `deploy.sh` reuses the identity.
 
 That apply creates no app, no service principal and no federated credential. It deploys the custom
 role into **its own** resource group and assigns it to the identity you already have, plus that
-region's landing pad. `terraform destroy` in that region then removes that region's grant and
-leaves the identity — which is what you want, because another region is still using it.
+region's landing pad. It also creates its own copy of the role that lists VM sizes, named after
+`role_name`, so neither region depends on the other's. `terraform destroy` in that region then
+removes that region's grants and leaves the identity, because another region is still using it.
 
 **Applying twice into one resource group is not a way around this.** It would mint the second app
 anyway: nothing about an app registration is scoped by group or by location, so the identity
@@ -782,7 +833,7 @@ problem is untouched by where you point the apply. The second apply also has to 
 the deployment records and the landing pad's resources, through `role_name`, `deployment_name` and
 `name_prefix`. See [Serving a second organization](#serving-a-second-organization).
 
-**Already applied twice and have two identities?** Nothing needs rebuilding — grant the first
+**Already applied twice and have two identities?** Nothing needs rebuilding. Grant the first
 region's principal the second region's role, and hand Ringleader back only the first client id:
 
 ```bash
@@ -790,7 +841,7 @@ region's principal the second region's role, and hand Ringleader back only the f
 az role assignment create \
   --assignee-object-id "$(terraform output -raw service_principal_object_id)" \
   --assignee-principal-type ServicePrincipal \
-  --role "Ringleader Workstation Operator" \
+  --role "<the second region's role_name>" \
   --scope "/subscriptions/<subscription-id>/resourceGroups/<second-region-rg>"
 ```
 
@@ -841,10 +892,14 @@ however narrow the scope it is assignable at, so the second apply is refused wit
 registration belongs to the tenant as well, which is what makes the ARM route's reuse of it
 dangerous rather than untidy: see *the app registration is where the two routes differ* below.
 
+The role that [lists VM sizes](#optional-the-list-of-vm-sizes) is on the subscription, and it needs
+no name of its own: it takes `role_name` followed by `Machine Types`.
+
 Everything else is group-scoped: the VNet, its subnets, the NSGs and the deployment records in this
-group collide with nothing outside it. The ARM route makes two of those and Terraform one, the
-flow-log record being created in the Network Watcher's resource group instead, and that one already
-carries this group's name.
+group collide with nothing outside it. The ARM route makes two of those and Terraform one. Two more
+records are created outside this group, and both already carry its name. The flow-log record is in
+the Network Watcher's resource group, and the ARM route's record for the VM size role is on the
+subscription.
 
 The role refusal lands after the app registration and, on the ARM route, the federated credential
 already exist, so set both names before the second organization's first apply rather than after it
@@ -856,7 +911,7 @@ these:
 | What | Terraform | ARM (`deploy.sh`) | Why |
 |---|---|---|---|
 | The app registration | `app_display_name` | `APP_NAME` | see below: on the ARM route the name is what the script matches on |
-| The custom role | `role_name` | `ROLE_NAME` | a custom role's display name is unique per Entra directory, as above |
+| The custom roles | `role_name` | `ROLE_NAME` | a custom role's display name is unique per Entra directory, as above. The VM size role's name follows it |
 | The role deployment record | `deployment_name` | `ROLE_DEPLOYMENT_NAME` | an ARM deployment is a named object in the group |
 | The network deployment record | n/a | `NETWORK_DEPLOYMENT_NAME` | as above. Terraform deploys the network itself and needs none |
 | The landing pad's resources | `name_prefix` | `NAME_PREFIX` | the VNet, its subnets and the NSGs are named per group |
@@ -980,7 +1035,13 @@ takes the first CloudIdentity's subnet.
 
 - **Terraform:** `terraform destroy`.
 - **ARM / az:** delete the federated credential (cuts federation, keeps the app):
-  `az ad app federated-credential delete --id <appId> --federated-credential-id ringleader-oidc`
-  — or delete the app entirely: `az ad app delete --id <appId>`.
+  `az ad app federated-credential delete --id <appId> --federated-credential-id ringleader-oidc`.
+  Or delete the app entirely: `az ad app delete --id <appId>`. After either one, Ringleader can get no
+  new Azure token. One it already holds can work until it expires, usually within 90 minutes.
+
+  Both custom roles and their assignments stay behind. Delete each with `az role assignment delete`
+  and then `az role definition delete`, as [the list of VM sizes](#optional-the-list-of-vm-sizes)
+  shows for the role on the subscription. For the other one, use your `ROLE_NAME` and the resource
+  group's scope, `/subscriptions/<subscription-id>/resourceGroups/<resource-group>`.
 
 More detail: <https://docs.ringleader.dev/cloud-onboarding/azure/>.

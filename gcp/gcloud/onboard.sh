@@ -4,7 +4,7 @@
 # Idempotent -- safe to re-run.
 #
 # Creates a least-privilege service account Ringleader federates to, grants it three
-# predefined roles on the project, and sets up a Workload Identity Pool +
+# predefined roles and a small custom role on the project, and sets up a Workload Identity Pool +
 # OIDC provider that trusts Ringleader's per-org issuer for YOUR org only. No
 # service-account key is created.
 #
@@ -239,10 +239,10 @@ fi
 # the objects it wrote and not yours. network-landing-pad.sh creates INGRESS rules only. See
 # gcp/README.md, "What can defeat a policy here".
 if [[ "${EGRESS_CONTROL:-1}" == "1" ]]; then
-  # compute.addresses.* is the reserved address for the egress gateway, so the address your
-  # upstreams see does not change underneath them: without one the gateway leaves on an ephemeral
-  # address, and Ringleader replaces that machine when it fails health, so anything you
-  # allowlisted upstream would break at the worst moment. compute.addresses.use is already
+  # compute.addresses.* is for reserving the egress gateway's address. Ringleader does not use these
+  # yet: the gateway leaves on an ephemeral address, which changes when Ringleader replaces that
+  # machine, so an upstream that allowlists the address has to be updated. They are granted now so
+  # that reserving one later does not ask you to apply this again. compute.addresses.use is already
   # covered by the base grant.
   EGRESS_PERMS="compute.firewalls.create,compute.firewalls.delete,compute.firewalls.get,compute.firewalls.list,compute.firewalls.update,compute.routes.create,compute.routes.delete,compute.routes.get,compute.routes.list,compute.networks.updatePolicy,compute.addresses.create,compute.addresses.delete,compute.addresses.get,compute.addresses.list"
   if gcloud iam roles describe "$EGRESS_ROLE" --project "$PROJECT" >/dev/null 2>&1; then
