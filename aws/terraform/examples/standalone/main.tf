@@ -41,6 +41,18 @@ variable "secondary_ssh_source_ranges" {
   default = null
 }
 
+# The landing pad, and the workstation IAM roles, which carry the broadest grant in this module. Both
+# on by default; set either false in terraform.tfvars to opt out.
+variable "create_network" {
+  type    = bool
+  default = true
+}
+
+variable "enable_workstation_identities" {
+  type    = bool
+  default = true
+}
+
 # Egress control, a NAT gateway, and the subnet the proxy VM runs in. All on by default. The
 # gateway subnet is PUBLIC and routed through the internet gateway, so it does not need the NAT
 # gateway -- the two are independent, and the NAT gateway is the one of these that bills hourly.
@@ -167,11 +179,13 @@ module "ringleader_onboarding" {
 
   # A public-subnet landing pad: egress out (so a workstation can come up) + inbound SSH
   # from your ranges.
-  create_network    = true
+  create_network    = var.create_network
   ssh_source_ranges = var.ssh_source_ranges
 
   # Off unless you set it: the secondary SSH port some workstation types use.
   secondary_ssh_source_ranges = var.secondary_ssh_source_ranges
+
+  enable_workstation_identities = var.enable_workstation_identities
 
   enable_egress_control  = var.enable_egress_control
   create_nat_gateway     = var.create_nat_gateway

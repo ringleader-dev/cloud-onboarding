@@ -3,8 +3,12 @@
 A reusable module that creates, in an **existing resource group you own**: an
 Entra app + service principal, a **federated identity credential** trusting
 Ringleader's per-org issuer, a **custom least-privilege role**, and the role
-assignment binding them — plus, optionally, a network landing pad (egress via NAT gateway;
-inbound SSH only from the CIDRs you name, and a **secondary SSH port** only if you ask for one).
+assignment binding them. It also creates two things by default, and you can turn either off:
+
+- a network landing pad, with egress through a NAT gateway. It admits SSH from the CIDRs you name, on
+  port 22 and the **secondary SSH port**. Ringleader adds a rule of its own for the workstations it
+  creates.
+- a second role, on the **subscription**, that lets Ringleader list VM sizes.
 
 It declares **no provider blocks**, so you can reference it from your own
 Terraform. A ready-to-apply root is in [`examples/standalone/`](examples/standalone/).
@@ -21,7 +25,8 @@ Terraform. A ready-to-apply root is in [`examples/standalone/`](examples/standal
 | `create_identity` | **`true`** | Create the Entra app registration, service principal and federated credential. The FIRST region does; set it **`false`** in every region after it and pass the two ids below, so all of them grant the role to the ONE identity Ringleader authenticates as. An app registration is tenant-wide while the role is scoped to a resource group, so a second region left on the default mints a second client id you would have to hand back as well — and neither identity could act in the other's group. See [azure/README.md](../README.md#a-second-region-name-it-do-not-renumber-it). |
 | `existing_client_id` | `null` | The first region's `target_app_client_id`, required when `create_identity = false`. |
 | `existing_principal_object_id` | `null` | The first region's `service_principal_object_id` — what the role assignment names. Required when `create_identity = false`; the plan refuses the pair half-set. |
-| `role_name` | `Ringleader Workstation Operator` | Custom role name. |
+| `role_name` | `Ringleader Workstation Operator` | Custom role name. The VM size role takes this name followed by `Machine Types`. A custom role's display name is unique per Entra directory, so a second region or a second organization needs another one. |
+| `enable_machine_type_list` | **`true`** | Let Ringleader list the VM sizes your subscription may use in a region, so that people pick a size it is allowed to use. Creates a second custom role that holds `Microsoft.Compute/skus/read` and nothing else. It is assigned on the **subscription**, because Azure lists VM sizes per subscription and not per resource group. Whoever applies needs Owner or User Access Administrator on the subscription. Set it `false` if you have only the resource group, and people type a VM size or take the default. See [azure/README.md](../README.md#optional-the-list-of-vm-sizes). |
 | `enable_workstation_identities` | **`true`** | Let Ringleader provision a per-user managed identity and assign roles to it. Adds `Microsoft.ManagedIdentity` CRUD/assign + `Microsoft.Authorization/roleAssignments/write`, which built-in Contributor does not carry either — still scoped to this one resource group. |
 | `create_network` | **`true`** | Create a vnet + subnet + NAT gateway + NSG (egress out; inbound only through `ssh_source_ranges` and the one SSH rule Ringleader adds). On Azure a workstation you opt out of a public IP (`providerConfig.azure.publicIp: false`) has no egress without this. The NAT gateway and its public IP bill per hour. |
 | `ssh_source_ranges` | `[]` | CIDRs allowed to reach every VM on the workstations and governed subnets on **TCP 22**. Empty creates **no rule of yours**. Ringleader adds its own rule admitting TCP 22 and 2222 from any address to the workstations it creates. Set this to reach other VMs, or to keep your engineers' CIDRs working when Ringleader cannot write that rule. |
@@ -59,12 +64,15 @@ None of the subnets are interchangeable. A workstation carrying an egress policy
 `Edge` itself as `spec.subnet`. Each additional governed subnet is for one namespace's
 workstations that carry an egress policy.
 
-Also available: `gateway_subnet_prefix` — what an
-egress allowlist names to let workstations reach the proxy, so it is worth recording — and
-`role_extras_granted`, which lists the optional action sets folded into the custom role so
-you can check what you granted. `vnet_address_space` and `subnet_prefix` report the ranges this
-region actually took — worth recording, since they are what the next region has to stay clear
-of.
+Also available:
+
+- `gateway_subnet_prefix` is what an egress allowlist names to let workstations reach the proxy, so
+  it is worth recording.
+- `role_extras_granted` lists the optional action sets you granted, so you can check them. All of
+  them are in the custom role on the resource group, except the VM size list, which is in its own
+  role on the subscription.
+- `vnet_address_space` and `subnet_prefix` report the ranges this region took. Record them too,
+  because the next region has to stay clear of them.
 
 ## Use as a module
 
@@ -86,8 +94,10 @@ module "ringleader" {
 ```
 
 The custom role is deployed straight from `../arm/azuredeploy.json` (via
-`azurerm_resource_group_template_deployment`), so the action list lives in exactly
-one place — edit the ARM template and both the Terraform and `deploy.sh` paths follow.
+`azurerm_resource_group_template_deployment`), so its action list lives in exactly
+one place. Edit the ARM template and both the Terraform and `deploy.sh` paths follow. The VM size
+role takes only its action list from `../arm/azuredeploy-machinetypes.json`. The module declares that
+role itself, so that `terraform destroy` removes it.
 
 Azure stores its own **normalized** copy of that template and echoes it back, and this
 resource compares the echo against the file — so anything Azure rewrites becomes a diff

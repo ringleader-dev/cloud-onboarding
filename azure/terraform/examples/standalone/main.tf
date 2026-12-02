@@ -97,6 +97,18 @@ variable "gateway_management_source_ranges" {
   default = null
 }
 
+# Per-workstation managed identities, and the list of VM sizes Ringleader shows. Both on by default.
+# enable_machine_type_list is the one grant that needs rights on the SUBSCRIPTION to apply.
+variable "enable_workstation_identities" {
+  type    = bool
+  default = true
+}
+
+variable "enable_machine_type_list" {
+  type    = bool
+  default = true
+}
+
 # Egress control, and the subnet the proxy VM runs in. Both on by default; set either false in
 # terraform.tfvars to opt out. Hand `gateway_subnet_id` from the handoff back as
 # Edge.spec.subnet -- no gateway VM is built until you do.
@@ -192,6 +204,9 @@ module "ringleader" {
   ssh_source_ranges                = var.ssh_source_ranges
   secondary_ssh_source_ranges      = var.secondary_ssh_source_ranges
   gateway_management_source_ranges = var.gateway_management_source_ranges
+
+  enable_workstation_identities = var.enable_workstation_identities
+  enable_machine_type_list      = var.enable_machine_type_list
 
   enable_egress_control       = var.enable_egress_control
   create_gateway_subnet       = var.create_gateway_subnet
