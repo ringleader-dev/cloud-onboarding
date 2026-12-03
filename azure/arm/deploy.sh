@@ -9,9 +9,7 @@
 #   2. adds a federated identity credential trusting Ringleader's per-org issuer,
 #   3. deploys the ARM template (custom role + assignment) at resource-group scope,
 #   4. optionally deploys the network landing pad (CREATE_NETWORK=true),
-#   5. optionally records flow logs for its VNet (CREATE_FLOW_LOGS=true),
-#   6. lets Ringleader list the VM sizes your subscription may use, with a role on
-#      the subscription that reads that list and nothing else (MACHINE_TYPE_LIST=1).
+#   5. optionally records flow logs for its VNet (CREATE_FLOW_LOGS=true).
 #
 # Configure via env vars:
 #   RG           existing resource group you own              (required)
@@ -24,11 +22,6 @@
 #                actions (see below)                          (default: 1, granted)
 #   EGRESS_CONTROL  0 to skip the NSG actions Ringleader needs to restrict
 #                where workstations may connect               (default: 1, granted)
-#   MACHINE_TYPE_LIST  0 to skip the role on the SUBSCRIPTION that lets
-#                Ringleader list VM sizes. Creating it needs Owner on the
-#                subscription, or Contributor and User Access
-#                Administrator together. With rights on RG alone,
-#                set 0                                        (default: 1, granted)
 #   ARTIFACT_STORAGE  0 to skip the grant that lets Ringleader hold artifact
 #                payloads in a storage account in THIS resource group
 #                                                             (default: 1, granted)
@@ -44,9 +37,8 @@
 #                are otherwise fixed. An ARM deployment is a named
 #                object in the resource group, so two Ringleader
 #                organizations sharing ONE resource group each need
-#                their own pair. The other two records, for flow logs
-#                and for the VM size role, already carry NAME_PREFIX
-#                and the group name
+#                their own pair. The third record, for flow logs,
+#                already carries NAME_PREFIX and the group name
 #                          (defaults: azuredeploy, ringleader-onboarding-network)
 #   REGION_INDEX which /16 this region's landing pad takes:     (REQUIRED when
 #                the VNet gets 10.(70 + REGION_INDEX).0.0/16      CREATE_NETWORK=true)
@@ -119,12 +111,11 @@ ISSUER_URL="${ISSUER_URL:?set ISSUER_URL to the Ringleader issuer origin, e.g. h
 ORG_UID="${ORG_UID:?set ORG_UID to your Ringleader organization id, a UUID}"
 APP_NAME="${APP_NAME:-ringleader-workstations}"
 ROLE_NAME="${ROLE_NAME:-Ringleader Workstation Operator}"
-# Two of the four ARM deployment records this script creates. The other two, for flow logs and for
-# the VM size role, derive their names from NAME_PREFIX and the resource group. Both defaults
-# reproduce what this script has always created -- azuredeploy is what az derives from
-# azuredeploy.json when no --name is given. They matter only when one resource group holds two
-# landing pads: a deployment name is scoped to the resource group, and the network outputs are
-# read back by name further down.
+# Two of the three ARM deployment records this script creates. The third, for flow logs, derives its
+# name from NAME_PREFIX and the resource group. Both defaults reproduce what this script has always
+# created -- azuredeploy is what az derives from azuredeploy.json when no --name is given. They
+# matter only when one resource group holds two landing pads: a deployment name is scoped to the
+# resource group, and the network outputs are read back by name further down.
 ROLE_DEPLOYMENT_NAME="${ROLE_DEPLOYMENT_NAME:-azuredeploy}"
 NETWORK_DEPLOYMENT_NAME="${NETWORK_DEPLOYMENT_NAME:-ringleader-onboarding-network}"
 CREATE_NETWORK="${CREATE_NETWORK:-true}"
@@ -198,11 +189,6 @@ if [[ "${EGRESS_CONTROL:-1}" == "1" ]]; then
   ENABLE_EGRESS=true
 else
   ENABLE_EGRESS=false
-fi
-if [[ "${MACHINE_TYPE_LIST:-1}" == "1" ]]; then
-  ENABLE_MACHINE_TYPES=true
-else
-  ENABLE_MACHINE_TYPES=false
 fi
 if [[ "${ARTIFACT_STORAGE:-1}" == "1" ]]; then
   ENABLE_ARTIFACT_STORAGE=true
@@ -499,31 +485,3 @@ if [ -n "${GATEWAY_SUBNET_ID:-}" ]; then
   echo "  gateway subnet   : ${GATEWAY_SUBNET_ID}   (Edge spec.subnet -- NOT a workstation)"
 fi
 echo "==============================================================="
-
-# 6. The list of VM sizes. Azure lists them per subscription and not per resource group, so the role in
-#    step 3 does not cover it, and this one is deployed on the subscription. That takes rights step 3
-#    does not, so it runs after everything else, the values above included: a refusal here costs only
-#    the list. Setting MACHINE_TYPE_LIST=0 later does not remove the role; ../README.md says how to.
-#
-#    Azure refuses to use one subscription deployment's name from a second region, so the record's name
-#    carries the region near the front, where the cut to 64 characters never reaches it. NAME_PREFIX and
-#    the resource group follow, to give each landing pad in one region a record of its own.
-if [ "$ENABLE_MACHINE_TYPES" = "true" ]; then
-  LOCATION="$(az group show -n "$RG" --query location -o tsv)"
-  MACHINE_TYPES_DEPLOYMENT="machine-types-${LOCATION}-${NAME_PREFIX}-${RG}"
-  echo
-  echo ">> letting Ringleader list the VM sizes in subscription ${SUBSCRIPTION_ID}"
-  if ! az deployment sub create \
-    --location "$LOCATION" \
-    --name "${MACHINE_TYPES_DEPLOYMENT:0:64}" \
-    --template-file "${SCRIPT_DIR}/azuredeploy-machinetypes.json" \
-    --parameters principalId="$SP_OBJECT_ID" roleName="$ROLE_NAME" \
-    --query 'properties.provisioningState' -o tsv; then
-    echo "could not create the role that lists VM sizes on subscription ${SUBSCRIPTION_ID}." >&2
-    echo "Everything before it is in place, and the values to hand back are above." >&2
-    echo "If you lack rights on the subscription, have an Owner of it run the 'az deployment sub create' command in README.md," >&2
-    echo "with principalId=${SP_OBJECT_ID} and roleName='${ROLE_NAME}'." >&2
-    echo "To go without the list, set MACHINE_TYPE_LIST=0 on later runs. People then type a VM size or take the default." >&2
-    exit 1
-  fi
-fi

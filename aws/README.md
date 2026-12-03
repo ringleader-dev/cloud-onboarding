@@ -970,4 +970,4 @@ workstation can run as a role at all, because `iam:PassRole` is behind the same 
   stale default still lets Ringleader assume the role. Pass your own value if your account policy
   needs an accurate one.
 
-More detail: <https://docs.ringleader.dev/cloud-onboarding/aws/>.
+More detail: <https://docs.ringleader.dev/guides/onboard-aws/>.

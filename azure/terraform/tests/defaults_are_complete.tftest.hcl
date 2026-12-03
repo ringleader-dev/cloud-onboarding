@@ -36,11 +36,6 @@ run "every_capability_is_on_by_default" {
   }
 
   assert {
-    condition     = var.enable_machine_type_list
-    error_message = "enable_machine_type_list defaults to false: a person creating a workstation would get no list of VM sizes and would have to know one."
-  }
-
-  assert {
     condition     = var.enable_artifact_storage
     error_message = "enable_artifact_storage defaults to false: a namespace that declared a Storage object naming a destination here would be refused, and the customer's transcripts would keep landing in Ringleader's own bucket after they had been told otherwise."
   }
@@ -66,61 +61,36 @@ run "every_capability_is_on_by_default" {
   }
 }
 
-# The one grant that leaves the resource group, so its scope and its whole action list are asserted at
-# the resource. Any action added here would reach every resource group in the subscription.
-run "the_vm_size_list_is_one_read_on_the_subscription" {
+# Creating a role outside the resource group takes rights that a customer who owns only that group
+# does not have. The role is the only grant here, so its deployment and the scope it may be assigned
+# at are asserted to stay in the group. check_route_parity.py keeps the module from declaring another.
+run "the_role_stays_in_the_resource_group" {
   command = plan
 
-  variables {
-    role_name = "Acme Operator"
-  }
-
-  override_resource {
-    target          = azurerm_role_definition.machine_types
-    override_during = plan
-    values          = { role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/11111111-1111-4111-8111-111111111111" }
+  assert {
+    condition     = azurerm_resource_group_template_deployment.role.resource_group_name == "rg-defaults-test"
+    error_message = "the role is not deployed into resource_group_name, so it grants nothing on the group the workstations run in."
   }
 
   assert {
-    condition     = azurerm_role_definition.machine_types[0].permissions[0].actions == tolist(["Microsoft.Compute/skus/read"])
-    error_message = "the role on the subscription does not hold exactly Microsoft.Compute/skus/read."
+    condition = alltrue([
+      for r in jsondecode(azurerm_resource_group_template_deployment.role.template_content).resources :
+      r.properties.assignableScopes == ["[resourceGroup().id]"]
+      if r.type == "Microsoft.Authorization/roleDefinitions"
+    ])
+    error_message = "the role can be assigned outside the resource group, so creating it takes rights outside that group."
   }
 
   assert {
-    condition = (
-      azurerm_role_definition.machine_types[0].scope == "/subscriptions/00000000-0000-0000-0000-000000000000" &&
-      azurerm_role_assignment.machine_types[0].scope == "/subscriptions/00000000-0000-0000-0000-000000000000"
-    )
-    error_message = "the VM size role is not created and assigned on the subscription. Azure lists VM sizes per subscription and not per resource group, so assigned on the group it grants nothing."
-  }
-
-  assert {
-    condition     = azurerm_role_assignment.machine_types[0].role_definition_id == azurerm_role_definition.machine_types[0].role_definition_resource_id
-    error_message = "the assignment on the subscription names a role other than the one-read role, so Ringleader holds that role across the whole subscription."
-  }
-
-  assert {
-    condition     = azurerm_role_definition.machine_types[0].name == "Acme Operator Machine Types"
-    error_message = "the role's name does not follow role_name. A custom role's display name is unique per Entra directory, so a second organization that renamed the first role would be refused on this one."
-  }
-}
-
-# A customer with rights on the resource group alone has to be able to apply this module at all.
-run "declining_the_vm_size_list_leaves_nothing_on_the_subscription" {
-  command = plan
-
-  variables {
-    enable_machine_type_list = false
-  }
-
-  assert {
-    condition     = length(azurerm_role_definition.machine_types) == 0 && length(azurerm_role_assignment.machine_types) == 0
-    error_message = "enable_machine_type_list = false still plans a role or an assignment on the subscription, so an operator with rights on the resource group alone cannot apply this module."
+    condition = toset([
+      for r in jsondecode(azurerm_resource_group_template_deployment.role.template_content).resources : r.type
+    ]) == toset(["Microsoft.Authorization/roleDefinitions", "Microsoft.Authorization/roleAssignments"])
+    error_message = "the role's template declares something besides the role and its assignment. A nested deployment there can reach the subscription."
   }
 }
 
 # A second region reuses the first one's identity, so the grant has to name that one.
-run "a_reused_identity_gets_the_vm_size_list" {
+run "a_reused_identity_gets_the_role" {
   command = plan
 
   variables {
@@ -130,8 +100,8 @@ run "a_reused_identity_gets_the_vm_size_list" {
   }
 
   assert {
-    condition     = azurerm_role_assignment.machine_types[0].principal_id == "33333333-3333-4333-8333-333333333333"
-    error_message = "with create_identity = false the VM size role is not assigned to the identity the operator named."
+    condition     = jsondecode(azurerm_resource_group_template_deployment.role.parameters_content).principalId.value == "33333333-3333-4333-8333-333333333333"
+    error_message = "with create_identity = false the role is not assigned to the identity the operator named."
   }
 }
 

@@ -27,17 +27,16 @@ cloud's two paths are actually kept in step:
     fully configured Terraform role carries every bound. A template that picks one bound with
     `!If` and puts the other in its false branch names the same keys and never applies both
     together.
-  * **azure** -- ONE action list per role. The Terraform module deploys `../arm/azuredeploy.json`
-    verbatim, so the action list cannot drift. It also deploys `../arm/azuredeploy-flowlogs.json`
-    verbatim, so the flow log and its storage account cannot drift either. What is checked is that
-    the module still deploys each file from its own template deployment, and passes every parameter
-    each template declares. An
-    unpassed parameter with a default is its own quiet failure: Azure materializes the default
-    into the stored deployment while the file leaves it unset, and `terraform plan` then reports
-    a change forever. The role that lists VM sizes is the exception: the ARM route deploys
-    `../arm/azuredeploy-machinetypes.json`, and the module declares that role as a resource that
-    reads its actions from the same file. It is assigned on the whole subscription, so this guard
-    also pins it to the one read it exists for, on both routes.
+  * **azure** -- ONE role, with one action list. The Terraform module deploys
+    `../arm/azuredeploy.json` verbatim, so the action list cannot drift. It also deploys
+    `../arm/azuredeploy-flowlogs.json` verbatim, so the flow log and its storage account cannot
+    drift either. What is checked is that the module still deploys each file from its own template
+    deployment, and passes every parameter each template declares. An unpassed parameter with a
+    default is its own quiet failure: Azure materializes the default into the stored deployment
+    while the file leaves it unset, and `terraform plan` then reports a change forever. The module
+    may declare no role or role assignment of its own, and no template deployment on a subscription,
+    management group or tenant. Any of them could grant access outside the resource group, which is
+    as far as Ringleader's access goes.
 
 What this guard does NOT compare ACROSS the two routes is the VALUE of a bound -- an ARN pattern,
 the regions or VPCs an IAM condition names, a gcp `--condition` flag. Those are written in
@@ -64,9 +63,7 @@ from pathlib import Path
 from check_trust_pins import (
     GuardError,
     brace_block,
-    hcl_attr,
     hcl_resources,
-    hcl_sub_block,
     shell_assignments,
     shell_commands,
     strip_hcl_comments,
@@ -83,7 +80,6 @@ AWS_CFN = "aws/cloudformation/ringleader-onboarding.yaml"
 AZURE_TF = "azure/terraform/main.tf"
 AZURE_ARM = "azure/arm/azuredeploy.json"
 AZURE_ARM_FLOW_LOGS = "azure/arm/azuredeploy-flowlogs.json"
-AZURE_ARM_MACHINE_TYPES = "azure/arm/azuredeploy-machinetypes.json"
 
 # Every ARM template the Terraform module deploys verbatim, and the template deployment that deploys
 # it. Each is one implementation shared by both routes, so each is held to the same two properties.
@@ -95,9 +91,7 @@ AZURE_TEMPLATES = (
 # Every artifact this guard reads, so a test can hand it edited sources rather than editing the
 # repository -- the same shape check_published_literals.py uses, and for the same reason: a guard
 # whose teeth can only be proved by breaking the working tree does not get its teeth proved.
-PATHS = (
-    GCP_TF, GCP_SH, AWS_TF, AWS_CFN, AZURE_TF, AZURE_ARM, AZURE_ARM_FLOW_LOGS, AZURE_ARM_MACHINE_TYPES,
-)
+PATHS = (GCP_TF, GCP_SH, AWS_TF, AWS_CFN, AZURE_TF, AZURE_ARM, AZURE_ARM_FLOW_LOGS)
 
 # The shell names this guard reads. Handed to `check_trust_pins`' closed grammar so a statement
 # that binds one of them by any means other than a plain assignment -- `read`, `printf -v`,
@@ -1081,7 +1075,7 @@ def check_aws(srcs: dict[str, str]) -> list[str]:
 
 
 def check_azure(srcs: dict[str, str]) -> list[str]:
-    """Azure has ONE action list per role; what is checked is that each still has one."""
+    """Azure has ONE role with ONE action list; what is checked is that it still does."""
     tf_src = strip_hcl_comments(srcs[AZURE_TF])
     problems: list[str] = []
 
@@ -1096,7 +1090,7 @@ def check_azure(srcs: dict[str, str]) -> list[str]:
 
     for template, resource in AZURE_TEMPLATES:
         problems += _check_azure_template(tf_src, srcs, template, resource)
-    problems += _check_azure_machine_types(tf_src, srcs[AZURE_ARM_MACHINE_TYPES])
+    problems += _check_azure_declares_no_role(srcs)
     return problems
 
 
@@ -1150,107 +1144,37 @@ def _check_azure_template(tf_src: str, srcs: dict[str, str], template: str, reso
     return problems
 
 
-# The whole of what Ringleader may do outside the resource group on Azure.
-AZURE_SUBSCRIPTION_ACTIONS = ["Microsoft.Compute/skus/read"]
+# Resources that can put a role or an assignment outside the resource group: the ones that declare it,
+# and the template deployments that are not scoped to a resource group. The module's own tests check
+# the role's template for a nested deployment.
+AZURE_ROLE_RESOURCE = re.compile(
+    r'resource\s+"(azurerm_(?:\w+_)?role_(?:definition|assignment)'
+    r'|azurerm_(?:subscription|management_group|tenant)_template_deployment)"\s+"([^"]+)"'
+)
 
 
-def _check_azure_machine_types(tf_src: str, template_src: str) -> list[str]:
-    """The one role on the subscription: one read, the same on both routes.
-
-    Everything else Ringleader is granted on Azure stops at the resource group. An action added to
-    this role reaches every resource group in the customer's subscription, so its list is pinned here
-    and not only compared.
-    """
-    doc = json.loads(template_src)
-    problems: list[str] = []
-
-    def want(what: str, got: object, expected: object) -> None:
-        if got != expected:
-            problems.append(
-                f"azure: {what} is {got!r}, expected {expected!r}.\n\n"
-                "  This role is assigned on the whole SUBSCRIPTION, and it is documented as listing VM\n"
-                "  sizes and nothing else, identically on both routes."
-            )
-
-    tmpl = AZURE_ARM_MACHINE_TYPES
-    variables = doc["variables"]
-    want(f"`variables.actions` in {tmpl}", variables["actions"], AZURE_SUBSCRIPTION_ACTIONS)
-    want(
-        f"the resource types {tmpl} declares",
-        sorted(r["type"] for r in doc["resources"]),
-        ["Microsoft.Authorization/roleAssignments", "Microsoft.Authorization/roleDefinitions"],
-    )
-    for resource in doc["resources"]:
-        if resource["type"] == "Microsoft.Authorization/roleDefinitions":
-            props = resource["properties"]
-            want(
-                f"the role's `permissions` in {tmpl}",
-                props["permissions"],
-                [{"actions": "[variables('actions')]", "notActions": [], "dataActions": [], "notDataActions": []}],
-            )
-            want(f"the role's `assignableScopes` in {tmpl}", props["assignableScopes"], ["[subscription().id]"])
-            want(f"the role's `roleName` in {tmpl}", props["roleName"], "[variables('machineTypesRoleName')]")
-        elif resource["type"] == "Microsoft.Authorization/roleAssignments":
-            want(
-                f"the role the assignment in {tmpl} names",
-                resource["properties"]["roleDefinitionId"],
-                "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roleDefinitionGuid'))]",
-            )
-
-    roles = hcl_resources(tf_src, "azurerm_role_definition")
-    if [name for name, _ in roles] != ["machine_types"]:
-        raise GuardError(
-            f"{AZURE_TF}: the `azurerm_role_definition` resources are {[name for name, _ in roles]}, and this\n"
-            "  guard reads exactly one, `machine_types`.\n\n"
-            "  A role the module declares itself is a second action list unless something compares it.\n"
-            "  Teach this guard about the change before making it."
-        )
-    body = roles[0][1]
-    permissions = re.findall(r"^[ \t]*permissions[ \t]*\{", body, re.M)
-    want(f"the number of `permissions` blocks in {AZURE_TF}", len(permissions), 1)
-    granted = dict(re.findall(r"^[ \t]*(\w+)[ \t]*=[ \t]*(.+?)[ \t]*$", hcl_sub_block(body, "permissions") or "", re.M))
-    want(
-        f"what `azurerm_role_definition.machine_types` grants in {AZURE_TF}",
-        granted,
-        {"actions": "local.machine_types_template.variables.actions"},
-    )
-    want(
-        f"`local.machine_types_template` in {AZURE_TF}",
-        hcl_attr(tf_src, "machine_types_template"),
-        'jsondecode(file("${path.module}/../arm/azuredeploy-machinetypes.json"))',
-    )
-    want(
-        f"`local.subscription_scope` in {AZURE_TF}",
-        hcl_attr(tf_src, "subscription_scope"),
-        '"/subscriptions/${var.subscription_id}"',
-    )
-    want(f"the role's `scope` in {AZURE_TF}", hcl_attr(body, "scope"), "local.subscription_scope")
-    want(f"the role's `assignable_scopes` in {AZURE_TF}", hcl_attr(body, "assignable_scopes"), "[local.subscription_scope]")
-
-    assignments = hcl_resources(tf_src, "azurerm_role_assignment")
-    want(
-        f"the roles the module assigns itself in {AZURE_TF}",
-        [(name, hcl_attr(body_, "role_definition_id")) for name, body_ in assignments],
-        [("machine_types", "azurerm_role_definition.machine_types[0].role_definition_resource_id")],
-    )
-
-    # The name is the one thing each route writes for itself. Two names would be two roles for a
-    # customer who moves from one route to the other, and the README names only one.
-    suffix = re.fullmatch(r"\[concat\(parameters\('roleName'\), '([^']+)'\)\]", variables["machineTypesRoleName"])
-    if suffix is None:
-        raise GuardError(
-            f"{tmpl}: `variables.machineTypesRoleName` is {variables['machineTypesRoleName']!r}, which this\n"
-            "  guard cannot read as the role name followed by a suffix. Move the guard with it."
-        )
-    want(f"the role's `name` in {AZURE_TF}", hcl_attr(body, "name"), f'"${{var.role_name}}{suffix.group(1)}"')
-    return problems
+def _check_azure_declares_no_role(srcs: dict[str, str]) -> list[str]:
+    """Every role comes from the shared template, whose deployment reaches one resource group."""
+    module = AZURE_TF.rsplit("/", 1)[0] + "/"
+    return [
+        f"azure: {path} declares `{rtype}.{name}`.\n\n"
+        f"  Ringleader's access on Azure is the role in `{AZURE_ARM}`, assigned on one resource group.\n"
+        "  A role or an assignment declared here is one the ARM route does not have, and it can cover the\n"
+        "  whole subscription, where creating it takes rights that a customer who owns only the resource\n"
+        "  group does not have. Add the action to the template instead."
+        for path in sorted(srcs)
+        if path.startswith(module) and path.endswith(".tf")
+        for rtype, name in AZURE_ROLE_RESOURCE.findall(strip_hcl_comments(srcs[path]))
+    ]
 
 
 CHECKS = (("gcp", check_gcp), ("aws", check_aws), ("azure", check_azure))
 
 
 def read_sources(root: Path) -> dict[str, str]:
-    return {path: (root / path).read_text(encoding="utf-8") for path in PATHS}
+    """PATHS, and the Azure module's other files, because a role can be declared in any of them."""
+    module = sorted(p.relative_to(root).as_posix() for p in (root / AZURE_TF).parent.glob("*.tf"))
+    return {path: (root / path).read_text(encoding="utf-8") for path in dict.fromkeys((*PATHS, *module))}
 
 
 def check_all(srcs: dict[str, str]) -> list[str]:
@@ -1291,7 +1215,7 @@ def main(root: Path = REPO_ROOT) -> int:
     print("Route parity intact:")
     print("  ok  gcp     terraform custom roles == gcloud custom roles")
     print("  ok  aws     terraform statements == cloudformation statements, actions and condition keys")
-    print("  ok  azure   one action list per role on both paths, every parameter passed")
+    print("  ok  azure   one role and one action list, deployed by both paths, every parameter passed")
     return 0
 
 
