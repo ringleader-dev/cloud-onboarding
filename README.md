@@ -10,7 +10,7 @@ that is on by default. See
 You apply a small set of assets, then hand a few identifiers back to Ringleader. You
 never operate Ringleader's control plane yourself.
 
-> Full documentation: **<https://docs.ringleader.dev/cloud-onboarding/>**.
+> Full documentation: **<https://docs.ringleader.dev/cloud-accounts/>**.
 
 ## How Ringleader authenticates: keyless, pinned to your organization
 
@@ -34,22 +34,20 @@ Ringleader gives you two values to start:
 | **Your organization id** | `0192f5bf-af83-7178-8d0a-f1c7aea06bde` (a UUID) |
 
 Everything below is built from those two values plus your own project / subscription /
-account. More on the trust model: <https://docs.ringleader.dev/cloud-onboarding/federation/>.
+account. More on the trust model: <https://docs.ringleader.dev/cloud-accounts/keyless-access/>.
 
 ## Pick your cloud
 
 | Cloud | Boundary | What you create | Assets |
 |---|---|---|---|
 | **[Google Cloud](gcp/)** | one **project** | a least-privilege **service account** + four project roles + a **Workload Identity Federation** trust | [`terraform/`](gcp/terraform/), [`gcloud/`](gcp/gcloud/) |
-| **[Microsoft Azure](azure/)** | one **resource group**, plus the **subscription's** list of VM sizes | an Entra app + service principal, a **custom role narrower than Contributor**, a role that lists VM sizes, and a **federated identity credential** | [`terraform/`](azure/terraform/), [`arm/`](azure/arm/) |
+| **[Microsoft Azure](azure/)** | one **resource group** | an Entra app + service principal, a **custom role narrower than Contributor**, and a **federated identity credential** | [`terraform/`](azure/terraform/), [`arm/`](azure/arm/) |
 | **[AWS](aws/)** | one **account** (optionally one **region**) | an **IAM OIDC provider** + a least-privilege **IAM role**, assumed keyless via `AssumeRoleWithWebIdentity` | [`terraform/`](aws/terraform/), [`cloudformation/`](aws/cloudformation/) |
 
 Each onboarding grants Ringleader a scoped identity inside **one billing/RBAC
-boundary**: no `owner`/`editor` on GCP, narrower than **Contributor**
-on Azure, no account admin on AWS. One grant reaches past that boundary. On Azure, Ringleader may
-read the [list of VM sizes](azure/README.md#optional-the-list-of-vm-sizes) for the whole
-subscription. You can turn that off. On all three clouds one switch, on by default, lets Ringleader
-grant access inside the boundary that goes beyond its own role; see
+boundary** and nothing outside it: no `owner`/`editor` on GCP, narrower than **Contributor**
+on Azure, no account admin on AWS. On all three clouds one switch, on by default, lets Ringleader
+grant access inside the boundary that goes beyond its own role. See
 [what a workstation itself can do](#what-a-workstation-itself-can-do-in-your-cloud). All three
 are **keyless**.
 
@@ -311,7 +309,6 @@ Everything else is on.
 | **Governed subnet** | an empty subnet for the workstations that gateway governs. On by default on AWS and Azure, **off on GCP**, which governs by network tag instead | `create_governed_subnet` | `CREATE_GOVERNED_SUBNET`, `GOVERNED_CIDR` (GCP) | no |
 | **Egress control** | Ringleader may create and maintain the firewall objects an egress policy compiles to, the routes that steer traffic at the gateway, and the gateway VM itself | `enable_egress_control` | `EGRESS_CONTROL` | only if you declare a policy naming hostnames, which builds the gateway VM |
 | **Workstation identities** | Ringleader may create per-user identities and bind roles to them | `enable_workstation_identities` | `WORKSTATION_IDENTITIES` | no |
-| **VM size list** (Azure) | Ringleader may read which VM sizes your subscription may use in a region, so people pick a size it is allowed to use. It is a role on the **subscription**, so applying it needs rights there. See [the Azure README](azure/README.md#optional-the-list-of-vm-sizes). AWS and GCP include an equivalent read in their base grant | `enable_machine_type_list` | `MACHINE_TYPE_LIST` | no |
 | **Artifact storage** | Ringleader may hold artifact payloads — sealed agent-session transcripts, workflow file outputs, files a box publishes — in a bucket, container or storage account **in your own account** instead of in Ringleader's | `enable_artifact_storage`, and `artifact_storage_bucket` / `artifact_storage_account_name` to name one of yours | `ARTIFACT_STORAGE`, `ARTIFACT_STORAGE_BUCKET` / `ARTIFACT_STORAGE_ACCOUNT` | only the storage itself, and only once payloads land in it |
 | **Workstation-to-workstation** (GCP) | boxes on the subnet can reach each other | `allow_internal_traffic` | `ALLOW_INTERNAL` | no |
 | **Flow logs**, **off by default** | records the traffic in the network this onboarding creates, for compliance scans that expect flow logs on every network. Each cloud's README says where the records go and who can read them | `create_flow_logs` | `CREATE_FLOW_LOGS` | yes, per GB of records collected and stored |
@@ -370,14 +367,44 @@ create_gateway_subnet         = false
 create_governed_subnet        = false   # AWS and Azure; already off on GCP
 enable_egress_control         = false
 enable_workstation_identities = false
-enable_machine_type_list      = false   # Azure only
 enable_artifact_storage       = false
 allow_internal_traffic        = false   # GCP only
 secondary_ssh_source_ranges   = []
 gateway_management_source_ranges = []   # GCP and Azure
 ```
 
-Run `terraform plan` before applying, as always — the plan is the authority on what changes.
+Run `terraform plan` before applying, as always. The plan is the authority on what changes.
+
+#### A role on the Azure subscription
+
+Your subscription may have a custom role named `Ringleader Workstation Operator Machine Types`, or your
+own `role_name` followed by `Machine Types`. An earlier version of this onboarding created it so that
+Ringleader could list VM sizes. Ringleader lists them without it, so you can remove it. Removing it
+takes **Owner** or **User Access Administrator** on the subscription.
+
+- **Terraform:** delete `enable_machine_type_list` and move to the current version of the module
+  before you apply again. The module does not declare it, so Terraform stops with an error if your
+  `module` block still sets it, even to `false`.
+
+  - If you run `examples/standalone` from a clone of this repository, `git pull` does both. If your
+    `terraform.tfvars` sets it, delete that line too.
+  - If your `source` is this repository's URL, delete the argument, change the `?ref=` if the URL has
+    one, and run `terraform get -update`.
+
+  Then run `terraform apply`, which deletes the role and its assignment.
+- **`deploy.sh`, or the ARM template by itself:** running the current version leaves the role in
+  place, so delete it yourself. If you set `ROLE_NAME`, use `ROLE="<your ROLE_NAME> Machine Types"`
+  below. Each `ROLE_NAME` you onboarded with has a role of its own, so repeat the last three commands
+  for each:
+
+  ```bash
+  SUBSCRIPTION="/subscriptions/$(az account show --query id -o tsv)"
+  ROLE="Ringleader Workstation Operator Machine Types"
+  az role assignment delete --role "$ROLE" --scope "$SUBSCRIPTION"
+  az role definition delete --name "$ROLE" --scope "$SUBSCRIPTION"
+  ```
+
+The role reads no resource in your subscription, so leaving it in place is harmless.
 
 ## What you return after applying
 

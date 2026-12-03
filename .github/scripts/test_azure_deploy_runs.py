@@ -1,7 +1,7 @@
-"""`azure/arm/deploy.sh` grants the one role it puts on a customer's SUBSCRIPTION only when it should.
+"""`azure/arm/deploy.sh` grants nothing outside the resource group it is given.
 
-Nothing else here executes `deploy.sh`, and `check_route_parity.py` reads the template it deploys and
-not the command that deploys it. So these run the script against a stub `az` on `PATH`, which records
+Nothing else here executes `deploy.sh`, and `check_route_parity.py` reads the templates it deploys and
+not the commands that deploy them. So these run the script against a stub `az` on `PATH`, which records
 its arguments and answers the script's reads with fixed ids. Nothing reaches Azure and nothing needs
 credentials. The assertions are about which commands the script runs, and with which arguments.
 
@@ -28,14 +28,11 @@ BASE_ENV = {
     "REGION_INDEX": "0",
 }
 
-# Records every call on one line, then answers the reads the script makes. $SUB_STATUS is what the
-# subscription deployment exits with.
+# Records every call on one line, then answers the reads the script makes.
 AZ_STUB = f"""#!/bin/sh
 printf '%s ' "$@" | tr '\\n' ' ' >> "$CALLS"
 printf '\\n' >> "$CALLS"
 case "$*" in
-  "deployment sub create "*) exit "${{SUB_STATUS:-0}}" ;;
-  "group show "*) echo "${{RG_LOCATION:-eastus}}" ;;
   "ad app list "*) echo app-id ;;
   "ad sp show "*) echo {PRINCIPAL} ;;
   "network vnet show "*) printf 'vnet-id\\neastus\\n' ;;
@@ -53,7 +50,7 @@ def run(extra: dict[str, str] | None = None) -> tuple[subprocess.CompletedProces
         stub.chmod(0o755)
         calls = Path(bindir) / "calls"
         calls.write_text("")
-        env = {k: v for k, v in os.environ.items() if k != "MACHINE_TYPE_LIST"}
+        env = dict(os.environ)
         env.update(BASE_ENV)
         env.update(extra or {})
         env["CALLS"] = str(calls)
@@ -62,82 +59,34 @@ def run(extra: dict[str, str] | None = None) -> tuple[subprocess.CompletedProces
         return got, calls.read_text().splitlines()
 
 
-def subscription_deployments(calls: list[str]) -> list[str]:
-    return [c for c in calls if c.startswith("deployment sub ")]
+def writes(calls: list[str]) -> list[str]:
+    """The calls that change something in Azure, leaving out the Entra directory (`az ad`) and reads."""
+    verbs = ((c, c.split(" -", 1)[0].split()[-1]) for c in calls if not c.startswith("ad "))
+    return [c for c, verb in verbs if verb not in ("show", "list")]
 
 
-def flag(call: str, name: str) -> str:
-    return call.split(f"{name} ", 1)[1].split(" ", 1)[0]
-
-
-class TheVmSizeListIsGrantedByDefault(unittest.TestCase):
-    def test_a_run_on_the_defaults_deploys_it_to_the_same_principal(self):
+class EveryGrantIsMadeInTheResourceGroup(unittest.TestCase):
+    def test_a_run_on_the_defaults_deploys_into_the_group_and_prints_the_values(self):
         got, calls = run()
         self.assertEqual(got.returncode, 0, got.stderr)
-        sub = subscription_deployments(calls)
-        self.assertEqual(len(sub), 1, f"expected one subscription deployment, got {sub}")
-        self.assertIn("azuredeploy-machinetypes.json", sub[0])
-        self.assertIn(f"principalId={PRINCIPAL} ", sub[0])
-        self.assertIn("roleName=Ringleader Workstation Operator ", sub[0])
+        self.assertIn("hand these back to Ringleader", got.stdout)
+        made = writes(calls)
+        self.assertEqual(len(made), 2, f"the role and the network: {made}")
+        for call in made:
+            self.assertTrue(
+                call.startswith("deployment group create --resource-group workstations "),
+                f"deploy.sh creates something outside the resource group, so a customer who owns only the group cannot finish: {call}",
+            )
+        self.assertIn("azuredeploy.json ", made[0])
+        self.assertIn(f"principalId={PRINCIPAL} ", made[0])
 
-    def test_the_role_follows_the_role_name(self):
-        # A custom role's display name is unique per Entra directory, so a second organization that
-        # renamed the first role would otherwise be refused on this one.
-        got, calls = run({"ROLE_NAME": "Acme Operator"})
-        self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertIn("roleName=Acme Operator ", subscription_deployments(calls)[0])
-
-    def test_it_is_the_last_thing_deployed(self):
+    def test_flow_logs_are_the_only_thing_outside_it(self):
         got, calls = run({"CREATE_FLOW_LOGS": "true"})
         self.assertEqual(got.returncode, 0, got.stderr)
-        deployments = [c for c in calls if c.startswith("deployment ") and " create " in c]
-        self.assertEqual(len(deployments), 4, f"the role, the network, the flow logs and the list: {deployments}")
-        self.assertTrue(
-            deployments[-1].startswith("deployment sub create "),
-            "a deployment follows the one that needs rights on the subscription, so a customer without "
-            "them is left without it",
-        )
-
-
-class TheVmSizeListCanBeLeftOut(unittest.TestCase):
-    def test_zero_touches_nothing_on_the_subscription(self):
-        got, calls = run({"MACHINE_TYPE_LIST": "0"})
-        self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertTrue(any(c.startswith("deployment group create ") for c in calls), "the stub recorded no deployment")
-        self.assertEqual(subscription_deployments(calls), [])
-        self.assertIn("hand these back to Ringleader", got.stdout)
-
-
-class ARefusalSaysWhatToDo(unittest.TestCase):
-    def test_a_failed_grant_stops_the_run_and_names_the_way_out(self):
-        got, _ = run({"SUB_STATUS": "1"})
-        self.assertNotEqual(got.returncode, 0, "deploy.sh reported success without the grant it was asked for")
-        self.assertIn("MACHINE_TYPE_LIST=0", got.stderr)
-        # Whoever runs the deployment by hand needs this id, and the script prints it nowhere else.
-        self.assertIn(f"principalId={PRINCIPAL}", got.stderr)
-
-    def test_it_still_prints_the_values_to_hand_back(self):
-        got, _ = run({"SUB_STATUS": "1"})
-        self.assertIn("hand these back to Ringleader", got.stdout)
-
-
-class TheDeploymentRecordIsItsOwnPerRegionAndPad(unittest.TestCase):
-    """Azure refuses to reuse a subscription deployment's name from a second region."""
-
-    def name(self, **extra: str) -> str:
-        got, calls = run(extra)
-        self.assertEqual(got.returncode, 0, got.stderr)
-        return flag(subscription_deployments(calls)[0], "--name")
-
-    def test_two_regions_never_share_a_name_even_when_it_is_cut_short(self):
-        long_group = "g" * 90  # the longest name Azure allows a resource group
-        names = {self.name(RG=long_group, RG_LOCATION=loc) for loc in ("eastus", "westeurope")}
-        self.assertEqual(len(names), 2, names)
-        for name in names:
-            self.assertLessEqual(len(name), 64, "Azure refuses a deployment name over 64 characters")
-
-    def test_two_groups_in_one_region_do_not_share_a_name(self):
-        self.assertNotEqual(self.name(RG="team-a"), self.name(RG="team-b"))
+        outside = [c for c in writes(calls) if not c.startswith("deployment group create --resource-group workstations ")]
+        self.assertEqual(len(outside), 1, outside)
+        self.assertTrue(outside[0].startswith("deployment group create --resource-group NetworkWatcherRG "), outside[0])
+        self.assertIn("azuredeploy-flowlogs.json ", outside[0])
 
 
 if __name__ == "__main__":

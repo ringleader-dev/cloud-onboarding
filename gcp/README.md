@@ -894,4 +894,4 @@ FULL=1 ./revoke.sh   # also delete the SA
 
 (Terraform: `terraform destroy`.)
 
-More detail: <https://docs.ringleader.dev/cloud-onboarding/gcp/>.
+More detail: <https://docs.ringleader.dev/guides/onboard-gcp/>.

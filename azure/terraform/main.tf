@@ -6,9 +6,7 @@
 #   - a custom least-privilege role (narrower than built-in Contributor) and its
 #     assignment, scoped to that one resource group, deployed from the ARM template
 #     (../arm/azuredeploy.json) so both supported paths grant exactly the same action
-#     list,
-#   - a second custom role on the SUBSCRIPTION that reads the list of VM sizes and nothing
-#     else, on by default (enable_machine_type_list), and
+#     list, and
 #   - a federated identity credential trusting Ringleader's per-org issuer, so
 #     Ringleader authenticates with a signed token instead of a secret.
 #
@@ -153,48 +151,6 @@ resource "azurerm_resource_group_template_deployment" "role" {
       error_message = "create_flow_log_private_endpoint is set, but create_flow_logs is false, so there is no flow log storage account to reach privately. Turn flow logs on, or unset create_flow_log_private_endpoint."
     }
   }
-}
-
-# --- The VM size list, on by default --------------------------------------------------------
-#
-# Ringleader reads which VM sizes the subscription may use in a region, so that a person creating a
-# workstation picks a size the subscription is allowed to use. Azure lists VM sizes per subscription
-# and not per resource group, so the role above, which is assigned on one resource group, does not
-# cover it. This role holds that one read and reaches no resource.
-#
-# Creating it takes rights on the subscription, where the role above takes them on the resource group
-# alone. Without them, set enable_machine_type_list = false.
-#
-# The action list is read from the template the ARM route deploys, so it lives in one place. The
-# role and its assignment are declared here rather than deployed from that template because deleting
-# a subscription deployment leaves what it created behind, and `terraform destroy` has to remove
-# this grant.
-
-locals {
-  subscription_scope     = "/subscriptions/${var.subscription_id}"
-  machine_types_template = jsondecode(file("${path.module}/../arm/azuredeploy-machinetypes.json"))
-}
-
-resource "azurerm_role_definition" "machine_types" {
-  count             = var.enable_machine_type_list ? 1 : 0
-  name              = "${var.role_name} Machine Types"
-  scope             = local.subscription_scope
-  description       = "Lets Ringleader list the VM sizes this subscription may use in each region. Reads no resource."
-  assignable_scopes = [local.subscription_scope]
-
-  permissions {
-    actions = local.machine_types_template.variables.actions
-  }
-}
-
-resource "azurerm_role_assignment" "machine_types" {
-  count              = var.enable_machine_type_list ? 1 : 0
-  scope              = local.subscription_scope
-  role_definition_id = azurerm_role_definition.machine_types[0].role_definition_resource_id
-  principal_id       = local.principal_object_id
-
-  # The service principal may be seconds old, and Azure refuses a principal it cannot find yet.
-  skip_service_principal_aad_check = true
 }
 
 # --- Network landing pad, on by default (egress out; SSH in via your rule and Ringleader's) ---
