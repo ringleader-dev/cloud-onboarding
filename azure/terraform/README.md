@@ -70,7 +70,57 @@ Also available:
 - `vnet_address_space` and `subnet_prefix` report the ranges this region took. Record them too,
   because the next region has to stay clear of them.
 
+## Provider versions
+
+The module works with `azurerm` 3.107 and later 3.x releases, 4.x and 5.x, and with `azuread` 3.x.
+
+By default, `azurerm` 5 does not register Azure resource providers. Run the two registration steps in
+[Before you start](../README.md#before-you-start) before you apply.
+
+If you already applied this module, `azurerm` 4 keeps working and you do not have to upgrade. The
+`.terraform.lock.hcl` file in the directory you apply from decides which version you get:
+
+- With the file, Terraform keeps the recorded version until you run `terraform init -upgrade`.
+- Without it, `terraform init` installs the newest version allowed, which is a 5.x release unless your
+  root sets an older one. This repository does not include the file, so a fresh clone starts without
+  one.
+
+**To stay on `azurerm` 4**, save this as `azurerm_override.tf` in your root. Terraform reads a file
+with that ending last, and it replaces the version your root already sets:
+
+```hcl
+terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
+    }
+  }
+}
+```
+
+Then run `terraform init`. If Terraform refuses because the lock file already records 5.x, run
+`terraform init -upgrade`. That also updates your modules and your other providers.
+
+**To move from `azurerm` 4 to 5:**
+
+1. If your root has other `azurerm` resources, or more settings in its `azurerm` provider block than
+   the example below, read
+   [HashiCorp's upgrade guide](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/5.0-upgrade-guide).
+2. Stay on `azurerm` 4 with the file above, move to the current version of this module, and apply it.
+   This plan can show changes, because the module may have changed since you last applied.
+3. Change `"~> 4.0"` to `"~> 5.0"` in `azurerm_override.tf`, and run `terraform init -upgrade`.
+   `terraform version` shows which version you got.
+4. Run `terraform plan`. It should report no changes to what this module created.
+
+**If several people or a CI job share one state**, keep them all on one version. After an apply with
+`azurerm` 5.4 or later, even one that changes nothing, versions before 5.4 can no longer read the
+state. A CI job that runs on a fresh clone without a lock file moves to 5 by itself, so pin
+`"~> 4.0"` there until everyone is ready to move.
+
 ## Use as a module
+
+First run the two registration steps in [Before you start](../README.md#before-you-start).
 
 ```hcl
 provider "azurerm" {

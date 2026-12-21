@@ -82,14 +82,20 @@ jobs:
       - run: terraform fmt -check -recursive -diff .
 
   # One job per cloud: the module and its standalone example share a provider, so the second
-  # init reuses the first's download out of TF_PLUGIN_CACHE_DIR.
+  # init reuses the first's download out of TF_PLUGIN_CACHE_DIR. A job installs the newest
+  # provider the module allows, except Azure's second job, which pins azurerm 4.
   terraform-validate:
-    name: terraform validate (${{ matrix.cloud }})
+    name: terraform validate (${{ matrix.cloud }}${{ matrix.azurerm && format(', azurerm {0}', matrix.azurerm) }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        cloud: [aws, azure, gcp]
+        include:
+          - cloud: aws
+          - cloud: azure
+          - cloud: azure
+            azurerm: 4
+          - cloud: gcp
     env:
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-plugin-cache
     steps:
@@ -99,6 +105,25 @@ jobs:
           terraform_wrapper: false
 
       - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      # Terraform merges a file named *_override.tf over the constraint each directory ships.
+      - name: Pin azurerm
+        if: matrix.azurerm
+        env:
+          AZURERM: ${{ matrix.azurerm }}
+        run: |
+          set -euo pipefail
+          cat > azure/terraform/azurerm_override.tf <<EOF
+          terraform {
+            required_providers {
+              azurerm = {
+                source  = "hashicorp/azurerm"
+                version = "~> $AZURERM.0"
+              }
+            }
+          }
+          EOF
+          cp azure/terraform/azurerm_override.tf azure/terraform/examples/standalone/
 
       # `-backend=false` keeps this a schema check: no state, no backend, no credentials. The
       # standalone example is validated too because it is what a customer actually applies --
@@ -111,6 +136,18 @@ jobs:
             terraform -chdir="$dir" init -backend=false -input=false -no-color
             terraform -chdir="$dir" validate -no-color
             echo "::endgroup::"
+          done
+
+      # Without this, an override that stopped applying would leave the job testing the newest
+      # azurerm under the wrong name.
+      - name: Check that azurerm is pinned
+        if: matrix.azurerm
+        env:
+          AZURERM: ${{ matrix.azurerm }}
+        run: |
+          set -euo pipefail
+          for dir in azure/terraform azure/terraform/examples/standalone; do
+            terraform -chdir="$dir" version | grep -F "hashicorp/azurerm v$AZURERM."
           done
 
       # The module's own `terraform test` suite, where it has one. Providers are mocked and only

@@ -38,10 +38,41 @@ Ringleader gives you two values:
 
 You also need an **existing resource group** you own (the role is scoped to it; these
 assets do not create it) and rights to create an app registration in your Entra tenant.
-Someone with **Contributor** or **Owner** on the subscription has to register the feature below,
-once.
+Someone with **Contributor** or **Owner** on the subscription has to run the two registration steps
+below, once per subscription.
 
-### Register one subscription feature first
+### Register the resource providers
+
+A resource provider is the Azure service behind a type of resource, such as `Microsoft.Compute` for
+VMs. Azure refuses to create a resource until its provider is registered on the subscription.
+
+Register these before you apply, whether you use Terraform or ARM. An ARM deployment registers only
+the providers its own template names, and Ringleader creates VMs, storage accounts and identities
+later. Ringleader cannot register a provider itself, because its role covers one resource group and
+registration is for the whole subscription.
+
+```bash
+az login
+az account set --subscription "<your subscription id>"
+for ns in Microsoft.Compute Microsoft.Network Microsoft.Storage Microsoft.ManagedIdentity; do
+  az provider register --namespace "$ns" --wait
+done
+```
+
+You can run this even if some of them are already registered. If you turn flow logs on, add
+`Microsoft.Insights` to the list.
+
+The table names each switch as its Terraform variable, with the `deploy.sh` variable in parentheses.
+
+| Resource provider | What needs it | When you can skip it |
+|---|---|---|
+| `Microsoft.Compute` | every workstation's VM and disks | never |
+| `Microsoft.Network` | the landing pad, and every workstation's network interface | never |
+| `Microsoft.Storage` | artifact storage, and flow logs | `enable_artifact_storage` (`ARTIFACT_STORAGE`) and `create_flow_logs` (`CREATE_FLOW_LOGS`) are both off |
+| `Microsoft.ManagedIdentity` | workstation identities | `enable_workstation_identities` (`WORKSTATION_IDENTITIES`) is off |
+| `Microsoft.Insights` | flow logs | `create_flow_logs` (`CREATE_FLOW_LOGS`) is off, which is the default |
+
+### Register one subscription feature
 
 Register **`Microsoft.Compute/UseStandardSecurityType`** on the subscription. Ringleader
 creates VMs with `securityType=Standard` (Trusted Launch is incompatible with the nested
