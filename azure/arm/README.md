@@ -19,6 +19,8 @@ templates, in one idempotent run.
 
 ## Quick start (recommended)
 
+First run the two registration steps in [Before you start](../README.md#before-you-start).
+
 ```bash
 export RG=ringleader-workstations                      # existing RG you own
 export ISSUER_URL='https://oidc-app.ringleader.dev'    # Ringleader gives you this
@@ -204,6 +206,8 @@ The Terraform module deploys the same file, so it is held to the rules in *Editi
 below as well. It carries no `outputs` block and no parameter default.
 
 ## Deploy the template by itself
+
+First run the two registration steps in [Before you start](../README.md#before-you-start).
 
 If you already have the app + service principal + federated credential and just
 want the role + assignment (e.g. from the portal or a pipeline):

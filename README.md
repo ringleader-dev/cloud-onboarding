@@ -447,7 +447,8 @@ something we find out about — these run on every pull request instead, and non
 needs cloud credentials:
 
 - **`terraform fmt -check` and `terraform validate`** on all six configurations: each
-  cloud's module and the `examples/standalone` root a customer actually applies.
+  cloud's module and the `examples/standalone` root a customer actually applies. `validate` and the
+  tests below run on the newest provider each module allows, and for Azure on `azurerm` 4 too.
 - **`terraform test`** for each module that ships a `tests/` directory. Providers are mocked
   and only `plan` runs, so it needs no cloud account.
 - **`cfn-lint`** on the AWS CloudFormation template.

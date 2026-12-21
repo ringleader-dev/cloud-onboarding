@@ -1,5 +1,7 @@
 # Ready-to-apply root: onboard ONE resource group with your own providers.
 #
+# First run the two registration steps in ../../../README.md#before-you-start. Then:
+#
 #   cp terraform.tfvars.example terraform.tfvars   # then edit
 #   az login
 #   terraform init && terraform apply
@@ -10,7 +12,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = ">= 3.80, < 5.0"
+      version = ">= 3.107, < 6.0"
     }
     azuread = {
       source  = "hashicorp/azuread"

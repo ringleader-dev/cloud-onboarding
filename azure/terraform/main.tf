@@ -596,8 +596,8 @@ resource "azurerm_subnet_network_security_group_association" "governed_additiona
 #
 # Deployed from ../arm/azuredeploy-flowlogs.json, the same file the ARM route deploys, so the two
 # routes create the same storage account and flow log with the same names. It also keeps the
-# provider floor where it is: the native flow-log resource can target a VNet only from azurerm
-# 4.11. The template follows the four rules on the role deployment above for the same reason.
+# provider floor below azurerm 4.11, the first version whose native flow-log resource can target a
+# VNet. The template follows the four rules on the role deployment above for the same reason.
 #
 # The template does not look the watcher up, so it is read here first, and a subscription without
 # one fails naming the watcher. The read waits for the VNet: Azure enables a region's watcher when
