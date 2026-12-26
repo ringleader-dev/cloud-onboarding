@@ -71,6 +71,11 @@
 #                no security group carries it. Needs
 #                CREATE_NETWORK=true. false leaves the group as it is,
 #                and does not put removed rules back      (default: false)
+#   CREATE_SPOT_SERVICE_LINKED_ROLE  true|false: after the stack
+#                deploys, create the role EC2 needs before it runs a
+#                spot instance, AWSServiceRoleForEC2Spot, unless the
+#                account already has it. One per account. false
+#                leaves an existing role as it is         (default: false)
 #   VPC_CIDR     override the whole VPC range; empty derives it
 #                from REGION_INDEX                               (default: empty)
 #   SUBNET_CIDR  override the workstations subnet; empty derives
@@ -161,6 +166,14 @@ if [ "$RESTRICT_DEFAULT_SECURITY_GROUP" = "true" ] && [ "$CREATE_NETWORK" != "tr
   echo "RESTRICT_DEFAULT_SECURITY_GROUP=true needs CREATE_NETWORK=true: this script can empty the default security group only in the VPC the stack creates." >&2
   exit 1
 fi
+# An account holds at most one AWSServiceRoleForEC2Spot, and any other use of spot instances in the
+# account shares it. So this is a step this script runs after the stack deploys, and not a stack
+# resource: a stack that declared the role would fail in an account that already has it.
+CREATE_SPOT_SERVICE_LINKED_ROLE="${CREATE_SPOT_SERVICE_LINKED_ROLE:-false}"
+if [ "$CREATE_SPOT_SERVICE_LINKED_ROLE" != "true" ] && [ "$CREATE_SPOT_SERVICE_LINKED_ROLE" != "false" ]; then
+  echo "CREATE_SPOT_SERVICE_LINKED_ROLE must be true or false, not '${CREATE_SPOT_SERVICE_LINKED_ROLE}'" >&2
+  exit 1
+fi
 
 case "$ISSUER_URL" in
   https://*/) echo "ISSUER_URL must not end in a slash" >&2; exit 1 ;;
@@ -201,6 +214,7 @@ echo ">> additional governed subnets: ${ADDITIONAL_GOVERNED_SUBNETS:-<unchanged>
 echo ">> flow logs:     ${CREATE_FLOW_LOGS:-<unchanged>}  retention days: ${FLOW_LOG_RETENTION_DAYS:-<unchanged>}"
 echo ">> flow log group:${FLOW_LOG_GROUP_NAME:-<unchanged>}"
 echo ">> restrict default security group: $RESTRICT_DEFAULT_SECURITY_GROUP"
+echo ">> create spot service-linked role: $CREATE_SPOT_SERVICE_LINKED_ROLE"
 echo ">> artifact storage:${ARTIFACT_STORAGE}  bucket: ${ARTIFACT_STORAGE_BUCKET:-<managed>}  managed-name label: ${ARTIFACT_STORAGE_BUCKET_PREFIX:-<unchanged>}"
 
 # Substitute the one placeholder CloudFormation cannot parameterize (a condition KEY).
@@ -360,3 +374,18 @@ echo "================ hand these back to Ringleader ================"
 aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_NAME" \
   --query 'Stacks[0].Outputs' --output table
 echo "=============================================================="
+
+# Create EC2's service-linked role for spot instances, unless the account has it. This comes last, so
+# a failure here leaves nothing else undone. Only NoSuchEntity means the role is missing: any other
+# failed lookup stops the run with the error AWS gave. --region picks the AWS partition.
+if [ "$CREATE_SPOT_SERVICE_LINKED_ROLE" = "true" ]; then
+  if LOOKUP="$(aws iam get-role --region "$REGION" --role-name AWSServiceRoleForEC2Spot 2>&1)"; then
+    echo ">> AWSServiceRoleForEC2Spot already exists in this account"
+  elif [[ "$LOOKUP" == *NoSuchEntity* ]]; then
+    aws iam create-service-linked-role --region "$REGION" --aws-service-name spot.amazonaws.com > /dev/null
+    echo ">> created AWSServiceRoleForEC2Spot"
+  else
+    echo "stack ${STACK_NAME} deployed, but looking up AWSServiceRoleForEC2Spot failed, so it was not created: ${LOOKUP}" >&2
+    exit 1
+  fi
+fi

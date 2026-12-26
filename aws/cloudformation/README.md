@@ -28,8 +28,8 @@ Env vars: `ISSUER_URL`, `ORG_UID` (required); `REGION_INDEX` (required with a ne
 `REGION` (default `us-east-1`), `STACK_NAME`
 (`ringleader-onboarding`), `ROLE_NAME` (`ringleader-workstations`), `CREATE_NETWORK`
 (`true`), `SSH_SOURCE_CIDR` (empty), `SECONDARY_SSH_SOURCE_CIDR` (mirrors `SSH_SOURCE_CIDR`),
-`ALLOWED_REGION` (default `$REGION`), plus the ones named under *Parameters* and
-*Emptying the default security group* below.
+`ALLOWED_REGION` (default `$REGION`), plus the ones named under *Parameters*, *Emptying the default
+security group* and *Creating the spot service-linked role* below.
 
 `SECONDARY_SSH_SOURCE_CIDR` **follows `SSH_SOURCE_CIDR`** unless you set it: it opens a second
 SSH port on the workstations security group, which some Ringleader workstation types run their
@@ -202,6 +202,20 @@ aws ec2 revoke-security-group-egress --region <region> --group-id "$GROUP_ID" \
 ```
 
 Skip a `revoke` command whose list is empty.
+
+## Creating the spot service-linked role
+
+With `CREATE_SPOT_SERVICE_LINKED_ROLE=true`, `deploy.sh` creates `AWSServiceRoleForEC2Spot` after the
+stack deploys, unless the account already has it. EC2 needs that role before it runs a spot instance.
+It is off by default. Read [`../README.md`](../README.md#optional-spot-instances) for what the role is.
+
+This is a step `deploy.sh` runs, and not a template parameter, because an account holds only one such
+role and a stack that declared it would fail where the role exists. Deleting the stack leaves the role
+in place. If you deploy the template by hand, create the role with one command:
+
+```sh
+aws iam create-service-linked-role --aws-service-name spot.amazonaws.com
+```
 
 ## Changing the template
 

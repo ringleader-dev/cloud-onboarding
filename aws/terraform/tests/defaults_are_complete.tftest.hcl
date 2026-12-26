@@ -409,3 +409,55 @@ run "restricting_the_default_group_without_the_network_is_refused" {
 
   expect_failures = [data.aws_region.current]
 }
+
+# Reading and canceling a spot request, asserted on the output a customer reads to audit the role.
+run "the_default_role_can_read_and_cancel_spot_requests" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for action in ["ec2:DescribeSpotInstanceRequests", "ec2:CancelSpotInstanceRequests"] : contains(output.actions_granted, action)
+    ])
+    error_message = "actions_granted does not list both spot request actions on the defaults. Without the cancel, a persistent spot request outlives its workstation, and EC2 can launch another instance for it."
+  }
+
+  assert {
+    condition     = !contains(output.actions_granted, "iam:CreateServiceLinkedRole")
+    error_message = "The role may create service-linked roles. The customer creates EC2's spot role, and Ringleader's role does not need that permission."
+  }
+}
+
+# A spot request can carry the user data of the instance it launches, so its read belongs with the
+# region-bounded user-data read and never with the unbounded reads.
+run "the_spot_request_read_takes_the_region_bound" {
+  command = plan
+
+  assert {
+    condition     = contains(local.user_data_read_actions, "ec2:DescribeSpotInstanceRequests") && !contains(local.describe_actions, "ec2:DescribeSpotInstanceRequests")
+    error_message = "ec2:DescribeSpotInstanceRequests is not in user_data_read_actions alone, so allowed_regions does not limit whose spot user data the role can read."
+  }
+}
+
+# An account holds one AWSServiceRoleForEC2Spot, so creating it by default would fail the next apply
+# of every customer whose account has it.
+run "the_spot_service_linked_role_is_not_created_until_asked_for" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_service_linked_role.spot) == 0
+    error_message = "AWSServiceRoleForEC2Spot is planned on the defaults, so the next apply fails in every account that already has it."
+  }
+}
+
+run "the_spot_service_linked_role_is_created_when_asked_for" {
+  command = plan
+
+  variables {
+    create_spot_service_linked_role = true
+  }
+
+  assert {
+    condition     = length(aws_iam_service_linked_role.spot) == 1 && aws_iam_service_linked_role.spot[0].aws_service_name == "spot.amazonaws.com"
+    error_message = "create_spot_service_linked_role = true does not plan the service-linked role of spot.amazonaws.com, so EC2 still refuses a spot launch."
+  }
+}

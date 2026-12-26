@@ -1,9 +1,10 @@
-"""`aws/cloudformation/deploy.sh` empties the VPC's default security group only when asked.
+"""`aws/cloudformation/deploy.sh` changes nothing outside its stack unless asked.
 
-cfn-lint reads the template and nothing else here executes `deploy.sh`, so the one change it makes
-outside the stack has no other check. That change removes rules from a security group in a
-customer's account, where a wrong call cuts the traffic of whatever carries the group and nobody at
-Ringleader can put it back.
+cfn-lint reads the template and nothing else here executes `deploy.sh`, so the two changes it can
+make outside the stack have no other check. One removes every rule from the VPC's default security
+group, where a wrong call cuts the traffic of whatever carries the group and nobody at Ringleader
+can put it back. The other creates EC2's service-linked role for spot instances, which an account
+holds only one of.
 
 So these run `deploy.sh` against stub `aws` and `openssl` commands on `PATH`. The `aws` stub records
 its arguments and answers the script's reads with fixed ids. Nothing reaches AWS and nothing needs
@@ -38,8 +39,10 @@ GROUP_ID = "sg-0fedcba9876543210"
 # has gone fails the pipeline.
 OPENSSL_STUB = "#!/bin/sh\ncat > /dev/null\necho 'sha1 Fingerprint=" + ":".join(["AB"] * 20) + "'\n"
 
-# Records every call, then answers the four reads the new step makes. $INBOUND and $OUTBOUND are the
-# rule ids the default group holds, as the tab-separated line `--output text` prints.
+# Records every call, then answers the reads the two steps make. $INBOUND and $OUTBOUND are the rule
+# ids the default group holds, as the tab-separated line `--output text` prints. $GET_ROLE is the
+# error the role lookup fails with, empty when the role exists, and $CREATE_ROLE the exit status of
+# the create.
 AWS_STUB = f"""#!/bin/sh
 printf '%s\\n' "$*" >> "$CALLS"
 case "$*" in
@@ -47,6 +50,8 @@ case "$*" in
   *describe-security-groups*) echo "{GROUP_ID}" ;;
   *describe-security-group-rules*false*) printf '%s\\n' "$INBOUND" ;;
   *describe-security-group-rules*true*) printf '%s\\n' "$OUTBOUND" ;;
+  "iam get-role "*) [ -z "$GET_ROLE" ] || {{ echo "$GET_ROLE" >&2; exit 254; }} ;;
+  "iam create-service-linked-role "*) exit "${{CREATE_ROLE:-0}}" ;;
 esac
 exit 0
 """
@@ -75,6 +80,10 @@ def run(extra: dict[str, str] | None = None) -> tuple[subprocess.CompletedProces
 
 def ec2_calls(calls: list[str]) -> list[str]:
     return [c for c in calls if c.startswith("ec2 ")]
+
+
+def iam_calls(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith("iam ")]
 
 
 class TheDefaultGroupIsLeftAloneUntilAskedFor(unittest.TestCase):
@@ -186,6 +195,61 @@ class TheSwitchIsRefusedWhereItCannotWork(unittest.TestCase):
                 self.assertEqual(
                     ec2_calls(calls), [], "EC2 was called with no VPC to limit the lookup to"
                 )
+
+
+class TheSpotRoleIsCreatedOnlyWhenAskedForAndMissing(unittest.TestCase):
+    CREATE = "iam create-service-linked-role --region us-east-1 --aws-service-name spot.amazonaws.com"
+
+    def test_a_run_on_the_defaults_makes_no_iam_call(self):
+        got, calls = run({"GET_ROLE": "NoSuchEntity"})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertTrue(any(c.startswith("cloudformation deploy ") for c in calls), calls)
+        self.assertEqual(iam_calls(calls), [])
+
+    def test_a_missing_role_is_created_after_the_stack_deploys(self):
+        got, calls = run({"CREATE_SPOT_SERVICE_LINKED_ROLE": "true", "GET_ROLE": "NoSuchEntity"})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn(self.CREATE, calls)
+        deploy = next(i for i, c in enumerate(calls) if c.startswith("cloudformation deploy "))
+        self.assertLess(deploy, calls.index(self.CREATE))
+
+    def test_an_existing_role_is_left_alone(self):
+        got, calls = run({"CREATE_SPOT_SERVICE_LINKED_ROLE": "true"})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(
+            iam_calls(calls), ["iam get-role --region us-east-1 --role-name AWSServiceRoleForEC2Spot"]
+        )
+
+    def test_a_refused_lookup_creates_nothing_and_shows_the_error(self):
+        got, calls = run({"CREATE_SPOT_SERVICE_LINKED_ROLE": "true", "GET_ROLE": "AccessDenied"})
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("AccessDenied", got.stderr)
+        self.assertNotIn(self.CREATE, calls)
+
+    def test_a_refused_create_fails_the_run(self):
+        got, calls = run(
+            {"CREATE_SPOT_SERVICE_LINKED_ROLE": "true", "GET_ROLE": "NoSuchEntity", "CREATE_ROLE": "254"}
+        )
+        self.assertIn(self.CREATE, calls)
+        self.assertNotEqual(got.returncode, 0, "deploy.sh reported success without the role")
+
+    def test_a_refused_create_leaves_no_other_step_undone(self):
+        got, calls = run(
+            {
+                "CREATE_SPOT_SERVICE_LINKED_ROLE": "true",
+                "RESTRICT_DEFAULT_SECURITY_GROUP": "true",
+                "GET_ROLE": "NoSuchEntity",
+                "CREATE_ROLE": "254",
+            }
+        )
+        self.assertNotEqual(got.returncode, 0)
+        self.assertEqual(len([c for c in calls if "revoke-security-group" in c]), 2, calls)
+        self.assertEqual(calls[-1], self.CREATE, "a step after the role create was skipped")
+
+    def test_a_value_that_is_not_true_or_false_is_refused_before_deploying(self):
+        got, calls = run({"CREATE_SPOT_SERVICE_LINKED_ROLE": "yes"})
+        self.assertNotEqual(got.returncode, 0)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

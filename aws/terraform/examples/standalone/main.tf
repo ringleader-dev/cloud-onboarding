@@ -103,6 +103,13 @@ variable "restrict_default_security_group" {
   default = false
 }
 
+# Off by default: an account holds at most one of these roles, and the create fails where it exists.
+# It is forwarded below, like the rest.
+variable "create_spot_service_linked_role" {
+  type    = bool
+  default = false
+}
+
 # Which /16 each region's landing pad takes. Forwarded below, so a value set in
 # terraform.tfvars actually takes effect -- a variable this root did not declare would be
 # accepted with a warning and then IGNORED, leaving the second region on the first one's range.
@@ -198,6 +205,7 @@ module "ringleader_onboarding" {
   flow_log_retention_days = var.flow_log_retention_days
 
   restrict_default_security_group = var.restrict_default_security_group
+  create_spot_service_linked_role = var.create_spot_service_linked_role
 
   # The names a second organization in this account must change; see above.
   artifact_storage_bucket_prefix = var.artifact_storage_bucket_prefix
