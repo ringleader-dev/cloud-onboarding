@@ -126,7 +126,7 @@ output "actions_granted" {
   value = concat(
     local.describe_actions,
     local.user_data_read_actions,
-    local.region_condition ? ["-- the user-data read above is bounded to ${join(", ", var.allowed_regions)}; the other reads are not"] : [],
+    local.region_condition ? ["-- the two user-data reads above are bounded to ${join(", ", var.allowed_regions)}; the reads listed before them are not"] : [],
     local.lifecycle_actions,
     ["ssm:GetParameter / ssm:GetParameters -- AWS's public image-alias parameters only"],
     var.enable_workstation_identities ? concat(

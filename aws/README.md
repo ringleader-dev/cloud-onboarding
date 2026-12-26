@@ -21,6 +21,7 @@ OIDC provider (or the role).
 | _optional_ **VPC + public subnet + internet gateway + security group** | a landing pad: egress out (so a workstation can come up), inbound SSH from the CIDRs you name, and — only if you ask — a secondary SSH port |
 | _optional, off by default_ **VPC flow log + CloudWatch Logs group + delivery role** | a record of all traffic in that VPC, kept for 365 days by default. See [flow logs](#optional-flow-logs-for-the-vpc) |
 | _optional, off by default_ **that VPC's default security group, with every rule removed** | AWS creates the group with the VPC, and compliance scans expect it to allow no traffic. See [an empty default security group](#optional-an-empty-default-security-group) |
+| _optional, off by default_ **EC2's service-linked role for spot instances** | EC2 needs it before it runs a spot instance in the account. It belongs to EC2 and grants Ringleader nothing. See [spot instances](#optional-spot-instances) |
 
 The permissions policy's **base** is exactly these four statements — no wildcard on any action:
 
@@ -33,40 +34,44 @@ The permissions policy's **base** is exactly these four statements — no wildca
   offer each one. Ringleader reads both so that a person creating a workstation picks an instance
   type its availability zone offers. Without the second, the list covers the whole region and can
   name a type that zone does not offer,
-- `ec2:DescribeInstanceAttribute`, the fourteenth read, on `*` but **bounded to one region** via
-  `aws:RequestedRegion` when you set `allowed_regions` / `AllowedRegion`, which is why it is a
-  statement of its own. It is the one read that returns **content** rather than shape: with
-  `Attribute=userData` it hands back an instance's whole boot payload from outside the box. It is
-  granted so that what Ringleader wrote to a workstation it created can be read back the way an
-  attacker would and shown to carry no bearer secret. That is the check Ringleader's own end-to-end
-  test suite makes against an account onboarded from this module. Within the region bound it reaches
-  only instances the role already holds `StopInstances` / `ModifyInstanceAttribute` /
-  `StartInstances` over, which can **rewrite** the bytes it merely reads, so it widens nothing
-  this grant did not already permit. **Leave `allowed_regions` empty and there is no bound**, on
-  this read or on the mutating statement below,
+- `ec2:DescribeInstanceAttribute` and `ec2:DescribeSpotInstanceRequests`, two more reads, on `*` but
+  **bounded to one region** via `aws:RequestedRegion` when you set `allowed_regions` /
+  `AllowedRegion`. They have a statement of their own because they can return **content** rather than
+  shape. With `Attribute=userData`, `DescribeInstanceAttribute` hands back an instance's whole boot
+  payload from outside the box. It is granted so that what Ringleader wrote to a workstation it
+  created can be read back the way an attacker would and shown to carry no bearer secret. That is the
+  check Ringleader's own end-to-end test suite makes against an account onboarded from this module.
+  Within the region bound it reaches only instances the role already holds `StopInstances` /
+  `ModifyInstanceAttribute` / `StartInstances` over, which can **rewrite** the bytes it merely reads,
+  so it widens nothing this grant did not already permit. `DescribeSpotInstanceRequests` returns spot
+  requests, in which AWS defines a user-data field, and [spot instances](#optional-spot-instances)
+  says what it is for. **Leave `allowed_regions` empty and there is no bound**, on these reads or on
+  the mutating statement below,
 - `ec2:RunInstances` / `TerminateInstances` / `StartInstances` / `StopInstances` /
-  `ModifyInstanceAttribute` / `ModifyVolume` / `ModifyInstanceCpuOptions` / `CreateTags` /
-  `DeleteTags`, optionally bounded to one region via `aws:RequestedRegion`.
-  `ModifyInstanceAttribute` is what a machine **resize** issues on the stopped instance. The same
-  API also sets user-data, and IAM has no condition key telling the two apart. The role already
-  holds `RunInstances`, which can launch an instance with any user-data at all, so it widens nothing
-  this grant did not already permit. `ModifyVolume` grows a workstation's **root volume** without
-  replacing it, and EC2 refuses to make a volume smaller. It can also change a volume's type, IOPS,
-  throughput and Multi-Attach setting, and so what the volume costs. `RunInstances` can already
-  launch a volume of any type, IOPS or throughput. The role holds no `ec2:AttachVolume`, so a
-  Multi-Attach volume cannot be attached to a second instance. Ringleader calls `ModifyVolume` when
-  you raise a workstation's `rootVolumeGiB`, and without it EC2 refuses the grow. Ringleader does
-  not call `DescribeVolumesModifications` yet. It reports a grow's state, including `completed`, and
-  it is granted now so that using it later does not ask you to apply this again.
-  `ModifyInstanceCpuOptions` turns **nested virtualization** on or off for an existing workstation,
-  and EC2 accepts it only on a stopped instance. When you change `nestedVirtualization`, Ringleader
-  stops the workstation, makes the change and starts it again. Without this action, EC2 refuses the
-  change and you have to recreate the workstation. It can also change how many CPU cores and threads
-  per core are active, never above the instance type's default. EC2 charges the same for the
-  instance either way. The exception is Windows or SQL Server from a license-included image, whose
-  license can be billed per active vCPU. `RunInstances` can already launch an instance with any of
-  these CPU options. The role can also stop, terminate or rewrite the user-data of any instance this
-  action reaches, so `ModifyInstanceCpuOptions` widens nothing this grant did not permit,
+  `ModifyInstanceAttribute` / `ModifyVolume` / `ModifyInstanceCpuOptions` /
+  `CancelSpotInstanceRequests` / `CreateTags` / `DeleteTags`, optionally bounded to one region via
+  `aws:RequestedRegion`. `ModifyInstanceAttribute` is what a machine **resize** issues on the
+  stopped instance. The same API also sets user-data, and IAM has no condition key telling the two
+  apart. The role already holds `RunInstances`, which can launch an instance with any user-data at
+  all, so it widens nothing this grant did not already permit. `ModifyVolume` grows a workstation's
+  **root volume** without replacing it, and EC2 refuses to make a volume smaller. It can also change
+  a volume's type, IOPS, throughput and Multi-Attach setting, and so what the volume costs.
+  `RunInstances` can already launch a volume of any type, IOPS or throughput. The role holds no
+  `ec2:AttachVolume`, so a Multi-Attach volume cannot be attached to a second instance. Ringleader
+  calls `ModifyVolume` when you raise a workstation's `rootVolumeGiB`, and without it EC2 refuses
+  the grow. Ringleader does not call `DescribeVolumesModifications` yet. It reports a grow's state,
+  including `completed`, and it is granted now so that using it later does not ask you to apply this
+  again. `ModifyInstanceCpuOptions` turns **nested virtualization** on or off for an existing
+  workstation, and EC2 accepts it only on a stopped instance. When you change
+  `nestedVirtualization`, Ringleader stops the workstation, makes the change and starts it again.
+  Without this action, EC2 refuses the change and you have to recreate the workstation. It can also
+  change how many CPU cores and threads per core are active, never above the instance type's
+  default. EC2 charges the same for the instance either way. The exception is Windows or SQL Server
+  from a license-included image, whose license can be billed per active vCPU. `RunInstances` can
+  already launch an instance with any of these CPU options. The role can also stop, terminate or
+  rewrite the user-data of any instance this action reaches, so `ModifyInstanceCpuOptions` widens
+  nothing this grant did not permit. `CancelSpotInstanceRequests` ends the request behind a **spot**
+  workstation, and [spot instances](#optional-spot-instances) says what it reaches,
 - `ssm:GetParameters` / `GetParameter` on `arn:aws:ssm:*::parameter/aws/service/*` — the
   AWS-owned public AMI parameters.
 
@@ -814,6 +819,53 @@ landing pad. They mock both providers and only ever `plan`, so they need no cred
 $ cd aws/terraform && terraform init && terraform test
 ```
 
+## Optional: spot instances
+
+AWS sells spare capacity as **spot instances**, at a lower price than on-demand ones, and can take one
+back at short notice. Running a workstation on one needs a Ringleader version that supports it on AWS.
+The permissions do not wait for that version, because you apply this onboarding once. If you do not
+want spot workstations, you have nothing to do.
+
+The role already holds two actions for spot, on both paths:
+
+- `ec2:DescribeSpotInstanceRequests` finds a workstation's spot request and reports its state. AWS
+  offers no way to limit it to particular requests. A request can carry the user data of the instance
+  it launches.
+- `ec2:CancelSpotInstanceRequests` ends a request. A persistent spot request stays open after its
+  instance is terminated, and EC2 can launch another instance for it. So deleting a spot workstation
+  has to cancel its request too.
+
+Both are bounded to `allowed_regions` / `AllowedRegion` when you set it, like the instance actions.
+Within that bound they reach **every** spot request, including ones Ringleader did not make. The
+cancel has no tag condition, so that the permission can be checked before a launch, when there
+is no request yet to carry a tag. Canceling a request leaves a running instance running, but nobody can
+stop that instance afterwards, only terminate it. If the instance is already stopped, EC2 terminates
+it. The role can already terminate any instance in the same bound.
+
+**EC2 also needs a role of its own**, `AWSServiceRoleForEC2Spot`. The EC2 console creates it the first
+time someone requests a spot instance there. A launch through the API, which is how Ringleader launches
+instances, needs the role to exist first. AWS defines what the role may do, only EC2 can assume it,
+and it grants Ringleader nothing. Check whether your account has it:
+
+```sh
+aws iam get-role --role-name AWSServiceRoleForEC2Spot
+```
+
+If the command reports `NoSuchEntity`, create the role in one of three ways:
+
+- by hand: `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`
+- with Terraform: `create_spot_service_linked_role = true`. The apply fails if the account already has
+  the role. Setting the variable back to `false`, or `terraform destroy`, deletes the role. AWS refuses
+  that while spot instances still use it. Otherwise the role is gone for everything in the account, and
+  the next spot launch through the API needs it created again.
+- with `deploy.sh`: `CREATE_SPOT_SERVICE_LINKED_ROLE=true`. It leaves an existing role alone and never
+  deletes one.
+
+Ringleader's role does not hold `iam:CreateServiceLinkedRole`, so creating the role stays your
+decision. If your volumes or images are encrypted with a customer managed KMS key, EC2's role also
+needs a grant on that key. AWS describes it in
+[Service-linked role for Spot Instance requests](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html).
+
 ## Serving a second organization
 
 One AWS account can hold the workstations of several Ringleader organizations. Nothing about the
@@ -861,12 +913,18 @@ Set these on the second and later applies:
 | The VPC's address range | `region_indexes`, or `vpc_cidr` | `REGION_INDEX`, or `VPC_CIDR` | two VPCs on one range can never be peered |
 | Artifact storage's bucket names, if you keep the managed width | `artifact_storage_bucket_prefix` | `ARTIFACT_STORAGE_BUCKET_PREFIX` | the managed grant is bounded by a bucket-name pattern, which is account-wide without it |
 
-Two more things are worth knowing rather than setting.
+A few more things are worth knowing.
 
 **The OIDC provider needs no override.** `aws_iam_openid_connect_provider.ringleader` is keyed by
 its URL, which is `<issuer>/org/<your organization id>`, so two organizations produce two providers
 without any help. Neither can be used to assume the other's role: each role's trust policy pins its
 own `sub`.
+
+**The spot service-linked role is shared.** An account holds one, so if you want Terraform to create
+it, set `create_spot_service_linked_role` in one apply only, counting each region's apply too.
+Running `terraform destroy` there, or setting the variable back to `false`, deletes the role for the
+others too, unless spot instances still use it. `deploy.sh` leaves an existing role alone, so
+`CREATE_SPOT_SERVICE_LINKED_ROLE=true` is safe on every run.
 
 **The security groups need none either.** Their names are unique within a VPC, and each apply
 creates its own VPC. The flow log delivery role needs none because it asks AWS for a unique suffix.

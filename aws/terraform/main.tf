@@ -58,22 +58,26 @@ locals {
     "ec2:DescribeAvailabilityZones",
   ]
 
-  # The one read that returns CONTENT rather than shape: with Attribute=userData,
+  # The two reads that can return CONTENT rather than shape. With Attribute=userData,
   # DescribeInstanceAttribute hands back an instance's WHOLE boot payload, from outside the box,
   # with no code execution on it. It is granted so what Ringleader wrote to a box it created can be
   # read back the way an attacker would and shown to carry no bearer secret -- the check
   # Ringleader's own end-to-end suite makes against an account onboarded from this module.
   #
-  # It sits in a statement of its OWN, apart from the reads above, so that it can take the same
-  # region bound as the mutating actions. The statement is on "*", so unbounded it would return the
-  # user-data of every instance in the account -- including, where you set allowed_regions, instances
-  # in regions this role may not otherwise touch at all, whose user-data is none of Ringleader's
-  # business and may hold secrets of yours. Bounded with the mutating actions it reaches only
-  # instances the role already holds StopInstances + ModifyInstanceAttribute + StartInstances over,
-  # which can REWRITE the bytes it merely reads, so it widens nothing this grant did not already
-  # permit.
+  # The two sit in a statement of their OWN, apart from the reads above, so that they can take the
+  # same region bound as the mutating actions. The statement is on "*", so unbounded,
+  # DescribeInstanceAttribute would return the user-data of every instance in the account --
+  # including, where you set allowed_regions, instances in regions this role may not otherwise touch
+  # at all, whose user-data is none of Ringleader's business and may hold secrets of yours. Bounded
+  # with the mutating actions it reaches only instances the role already holds StopInstances +
+  # ModifyInstanceAttribute + StartInstances over, which can REWRITE the bytes it merely reads, so it
+  # widens nothing this grant did not already permit.
+  #
+  # DescribeSpotInstanceRequests finds the request behind a SPOT workstation and reports its state.
+  # AWS defines a user-data field in each request it returns, so it takes the same region bound.
   user_data_read_actions = [
     "ec2:DescribeInstanceAttribute",
+    "ec2:DescribeSpotInstanceRequests",
   ]
 
   # ModifyInstanceAttribute is what a machine RESIZE issues. EC2 refuses it on anything but a
@@ -112,6 +116,23 @@ locals {
   #
   # Without ModifyInstanceCpuOptions, EC2 refuses that change. The workstation keeps running unchanged,
   # and you have to recreate it to change nestedVirtualization.
+  #
+  # CancelSpotInstanceRequests ends the request behind a SPOT workstation. A persistent spot request
+  # stays open after its instance is terminated, and EC2 can launch another instance for it, so
+  # deleting the workstation has to cancel the request too. DescribeSpotInstanceRequests, in
+  # user_data_read_actions above, finds the request and reports its state. RunInstances and CreateTags
+  # already cover launching a spot instance and tagging its request.
+  #
+  # The cancel takes the same region bound as the actions around it and reaches every spot request
+  # inside that bound, including ones Ringleader did not make. It carries no tag condition, so that
+  # the permission can be checked before a launch, when there is no request yet to carry a tag.
+  # Canceling a request leaves a running instance running, though nobody can stop it afterwards, and
+  # EC2 terminates an instance that is already stopped. The role can already terminate any instance
+  # in the same bound.
+  #
+  # Spot workstations need a Ringleader version that supports them on AWS. Both actions are granted
+  # whatever your version, because a landing pad is applied once. A spot launch also needs a role
+  # that belongs to EC2: see create_spot_service_linked_role.
   lifecycle_actions = [
     "ec2:RunInstances",
     "ec2:TerminateInstances",
@@ -120,6 +141,7 @@ locals {
     "ec2:ModifyInstanceAttribute",
     "ec2:ModifyVolume",
     "ec2:ModifyInstanceCpuOptions",
+    "ec2:CancelSpotInstanceRequests",
     "ec2:CreateTags",
     "ec2:DeleteTags",
   ]
@@ -515,9 +537,9 @@ resource "aws_iam_role" "ringleader" {
 
 # 3. The permissions policy: the EC2 actions the workstation lifecycle drives, and nothing
 #    account-broad. The Describe* actions are on "*", and all but DescribeInstanceAttribute
-#    support nothing narrower; the mutating actions are on "*" too (RunInstances touches many
-#    resource types) but are optionally bounded to allowed_regions -- and so is the ONE read that
-#    returns an instance's user-data, which is why it is a statement apart from the other reads. The
+#    support no narrower resource; the mutating actions are on "*" too (RunInstances touches many
+#    resource types) but are optionally bounded to allowed_regions -- and so are the TWO reads
+#    that can return an instance's user-data, which is why they are a statement of their own. The
 #    SSM read is the public-parameter AMI resolve (spec.image.distribution/version maps to a
 #    resolve:ssm:/aws/service/... alias).
 #
@@ -537,7 +559,7 @@ data "aws_iam_policy_document" "permissions" {
     resources = ["*"]
   }
 
-  # The user-data read, in a statement of its own so it can carry the region bound the reads above
+  # The user-data reads, in a statement of their own to carry the region bound the reads above
   # deliberately do not -- see user_data_read_actions.
   statement {
     sid       = "Ec2DescribeUserData"
@@ -872,6 +894,17 @@ resource "aws_iam_role_policy" "ringleader" {
   name   = "ringleader-workstations"
   role   = aws_iam_role.ringleader.id
   policy = data.aws_iam_policy_document.permissions.json
+}
+
+# EC2's own service-linked role for spot instances, AWSServiceRoleForEC2Spot. EC2 assumes it, and
+# Ringleader cannot. AWS sets its trust and its permissions.
+#
+# Off by default, because an account holds at most one and the create fails where it exists.
+# Ringleader's role is not given iam:CreateServiceLinkedRole, so creating it stays your decision.
+resource "aws_iam_service_linked_role" "spot" {
+  count            = var.create_spot_service_linked_role ? 1 : 0
+  aws_service_name = "spot.amazonaws.com"
+  tags             = var.tags
 }
 
 # --- Optional network landing pad (public subnet; egress + optional inbound SSH) -----------

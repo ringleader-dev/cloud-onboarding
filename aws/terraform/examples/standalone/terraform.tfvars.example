@@ -119,3 +119,8 @@ region_indexes = {
 # security group carries that group and would lose its outbound traffic. Read "Optional: an empty
 # default security group" in aws/README.md before you set this.
 # restrict_default_security_group = true
+
+# Create AWSServiceRoleForEC2Spot, the role EC2 needs before it runs a spot instance in this account.
+# An account holds only one, and the apply fails if it is already there, so leave this out for a
+# second region. Read "Optional: spot instances" in aws/README.md before you set this.
+# create_spot_service_linked_role = true

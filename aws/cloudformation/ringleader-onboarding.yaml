@@ -221,9 +221,8 @@ Parameters:
     Default: ""
     Description: >-
       Optional override for the governed subnet. Empty derives the 15th /20 of the VPC range
-      (10.60.224.0/20 at index 0), immediately below GatewaySubnetCidr at the top of the VPC, so
-      the two egress-control ranges stay together and SubnetCidr is free to grow. Set it only to
-      override, and then it must sit inside the VPC range.
+      (10.60.224.0/20 at index 0), just below GatewaySubnetCidr, which leaves SubnetCidr free to
+      grow. An override must sit inside the VPC range.
 
   CreateFlowLogs:
     Type: String
@@ -461,6 +460,7 @@ Resources:
                 Effect: Allow
                 Action:
                   - "ec2:DescribeInstanceAttribute"
+                  - "ec2:DescribeSpotInstanceRequests"
                 Resource: "*"
                 Condition: !If
                   - HasRegionCondition
@@ -478,6 +478,7 @@ Resources:
                   - "ec2:ModifyInstanceAttribute"
                   - "ec2:ModifyVolume"
                   - "ec2:ModifyInstanceCpuOptions"
+                  - "ec2:CancelSpotInstanceRequests"
                   - "ec2:CreateTags"
                   - "ec2:DeleteTags"
                 Resource: "*"

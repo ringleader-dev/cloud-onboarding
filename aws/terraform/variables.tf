@@ -626,3 +626,25 @@ variable "tags" {
   default     = {}
   description = "Extra tags to put on every resource this module creates."
 }
+
+variable "create_spot_service_linked_role" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Create AWSServiceRoleForEC2Spot, the service-linked role EC2 needs in an account before it runs
+    a spot instance there through the API. Off by default. Set it if you want spot workstations and
+    the account does not have the role.
+
+    An account holds at most one, and the apply fails if it is already there. The role usually exists
+    if anyone has requested a spot instance in this account from the EC2 console. To check:
+
+      aws iam get-role --role-name AWSServiceRoleForEC2Spot
+
+    If you apply this module more than once in one account, for a second region or a second
+    organization, set this in one of them only.
+
+    The role belongs to EC2. It grants Ringleader nothing. Setting this back to false, or running
+    terraform destroy, deletes the role. AWS refuses that while spot instances still use it.
+    Otherwise the role is gone for everything in the account that launches spot instances.
+  EOT
+}
