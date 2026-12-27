@@ -15,7 +15,7 @@ Federated Identity Credential on YOUR Entra app
   |  trusts ONLY (issuer = Ringleader's per-org issuer, subject = org:<org-id>,
   |               audience = api://AzureADTokenExchange)
   v
-service principal  ->  custom role (VM / disk / NIC / public-IP / subnet-join only)
+service principal  ->  custom role (VM / disk / NIC / public-IP / subnet-join, health read)
   v
 creates / manages / deletes workstation VMs in ONE resource group
 ```
@@ -27,6 +27,11 @@ creates / manages / deletes workstation VMs in ONE resource group
 - **Least privilege.** Instead of built-in **Contributor** (which can touch every
   resource type in the group), the assets define a **custom role** with only the ARM
   actions Ringleader's Azure provider performs.
+- **Health reads.** `Microsoft.ResourceHealth/*/read` lets Ringleader see that Azure evicted a spot
+  VM. It covers every record Azure Resource Health keeps for the resources in the group, and it
+  changes nothing. The narrower `Microsoft.ResourceHealth/availabilityStatuses/read` is not enough:
+  it shows that a VM went down, not that Azure evicted it. Without the wildcard, spot workstations
+  still run, but Ringleader treats an eviction like any other machine that went down.
 
 ## Before you start
 
