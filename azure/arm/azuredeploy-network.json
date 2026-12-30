@@ -425,7 +425,7 @@
       "type": "String",
       "value": "[if(parameters('createGatewaySubnet'), resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), variables('gatewaySubnetName')), '')]",
       "metadata": {
-        "description": "The subnet the egress gateway VM runs in, or empty if createGatewaySubnet was false. Hand it back as spec.subnet on the Edge -- Ringleader builds no gateway until you do, because a gateway placed in the subnet it steers routes its own egress into itself. NOT governedSubnetId, which is the workstations'."
+        "description": "The subnet the egress gateway VM runs in, or empty if createGatewaySubnet was false. Hand it back in spec.edgeSubnets on the CloudIdentity, as <region>.edge, with governedSubnetId as <region>.workstations. Ringleader creates an Edge from the two on demand only once that is turned on for your organization. On an Edge you declare yourself, it is spec.subnet. Ringleader builds no gateway until an Edge has it, because a gateway placed in the subnet it steers routes its own egress into itself. NOT governedSubnetId, which is the workstations'."
       }
     },
     "flowLogPrivateEndpointSubnetId": {

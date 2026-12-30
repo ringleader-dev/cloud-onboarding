@@ -99,9 +99,9 @@ hourly plus $0.045/GB — and it is independent of `CreateGatewaySubnet`, whose 
 and routed through the internet gateway.
 
 The two subnets are for different things and only the second holds workstations:
-`GatewaySubnet` is where the egress gateway VM runs — hand `GatewaySubnetId` back as
-`spec.subnet` on the `Edge`, and Ringleader builds no gateway VM until you do — and
-`GovernedSubnet` is where the workstations that proxy **governs** go. The stack gives `GovernedSubnet` no route-table
+`GatewaySubnet` is where the egress gateway VM runs, and `GovernedSubnet` is where the workstations
+that proxy **governs** go. [Outputs](#outputs) says where to hand each id back. Ringleader builds no
+gateway VM until an `Edge` has `GatewaySubnetId`. The stack gives `GovernedSubnet` no route-table
 association and no public IPs on purpose — Ringleader claims the subnet by associating a table
 of its own, and refuses one that already carries an association. Until a proxy steers it, a
 workstation in there has no egress at all; see
@@ -154,9 +154,12 @@ THUMBPRINT=$(echo | openssl s_client -servername oidc-app.ringleader.dev \
 `SecurityGroupId` and `VpcId`; plus `InboundOnlySecurityGroupId` while egress control is on.
 With the proxy subnet on, also `GatewaySubnetId`; with a NAT gateway, `PrivateRouteTableId`; with
 flow logs, `FlowLogGroupName`, which is for you and not for Ringleader.
-Hand the role ARN, region, and (if created) subnet + security group back to Ringleader —
-plus `GatewaySubnetId`, which goes on the `Edge` as `spec.subnet` rather than on a
-workstation, and `GovernedSubnetId` for the workstations that carry an egress policy. Each filled
+Hand the role ARN, region, and (if created) subnet and security group back to Ringleader. Hand back
+`GovernedSubnetId` too, for the workstations that carry an egress policy, and `GatewaySubnetId`, which
+never goes on a workstation. The two go together in the CloudIdentity's `spec.edgeSubnets`:
+`GatewaySubnetId` as `edge` and `GovernedSubnetId` as `workstations`.
+[Naming the Edge's subnets on a CloudIdentity](../README.md#naming-the-edges-subnets-on-a-cloudidentity)
+shows an example. On an `Edge` you declare yourself, `GatewaySubnetId` is `spec.subnet`. Each filled
 slot adds an `AdditionalGovernedSubnet<n>Id`, for one namespace's workstations only.
 
 **Two security groups, and the choice is not cosmetic.** `SecurityGroupId` is the landing pad:

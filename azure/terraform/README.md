@@ -37,7 +37,7 @@ Terraform. A ready-to-apply root is in [`examples/standalone/`](examples/standal
 | `enable_egress_control` | **`true`** | Let Ringleader manage the NSGs an egress policy compiles to, **and** the route tables and subnets that steer traffic at the DNS / HTTPS proxy. Adds twenty-three actions, still scoped to this resource group. Restricts no outbound traffic until you declare a policy. Ringleader also uses it to write its SSH rules, which narrow inbound from outside the VNet to TCP 22 and 2222 on a workstation with no policy. |
 | `enable_artifact_storage` | **`true`** | Let Ringleader hold artifact payloads (sealed agent-session transcripts, workflow file outputs, files a box publishes) in a storage account in **this resource group** rather than in Ringleader's own cloud. Adds the `Microsoft.Storage` reads, `generateUserDelegationKey` and the four blob **data** actions. Access is by Entra ID: a short-lived token, or a SAS signed with a user delegation key that lasts at most seven days. Deliberately **not** `listKeys` or `listAccountSas`: an account key is a long-lived static credential and this onboarding is keyless throughout. Writes nothing until a Ringleader namespace declares a `Storage` naming a destination. |
 | `artifact_storage_account_name` | `""` (managed) | Name a storage account **you** created and every account and container write and delete is dropped: Ringleader may put blobs in containers you made and may neither create, reshape nor delete an account or a container. Note what this does **not** narrow — the role is scoped to this resource group, as every other action in it is, so naming an account narrows what Ringleader may *do* and not which account it may reach. Put the account in a resource group of its own if you need that too. |
-| `create_gateway_subnet` | **`true`** | Reserve the subnet the DNS / HTTPS proxy VM runs in, and its NSG. Hand `gateway_subnet_id` back as `Edge.spec.subnet`; no gateway VM is built until you do. Azure bills for neither the subnet nor the NSG. The subnet is associated with the landing pad's NAT gateway, which is what the gateway VM's egress rests on. The VM has no public address until it first forwards a port to a steered workstation. |
+| `create_gateway_subnet` | **`true`** | Reserve the subnet the DNS / HTTPS proxy VM runs in, and its NSG. Hand `gateway_subnet_id` back in the CloudIdentity's `spec.edgeSubnets`, or as `spec.subnet` on an `Edge` you declare. No gateway VM is built until an `Edge` has it. Azure bills for neither the subnet nor the NSG. The subnet is associated with the landing pad's NAT gateway, which is what the gateway VM's egress rests on. The VM has no public address until it first forwards a port to a steered workstation. |
 | `create_governed_subnet` | **`true`** | Reserve the subnet the workstations that proxy **governs** go in — the 15th `/20` of the VNet, `10.70.224.0/20` at index 0. Carries the workstations NSG so `rl shell` still reaches a box in it; carries neither a route table nor the NAT gateway, and Azure's implicit default outbound access is **off** — a governed box's egress is the proxy's. That flag is fixed at subnet creation. See `azure/README.md`. |
 | `gateway_subnet_prefix` | `null` (derived) | The 241st `/24` of `vnet_address_space` — `10.70.240.0/24` at index 0, well clear of `subnet_prefix`. Set it only to override. |
 | `governed_subnet_prefix` | `null` (derived) | The 15th `/20` of `vnet_address_space` — `10.70.224.0/20` at index 0. Set it only to override. |
@@ -57,9 +57,12 @@ and the subnet ids (`subnet_id`, `governed_subnet_id`, `gateway_subnet_id`, and
 `additional_governed_subnet_ids` keyed by your label) when `create_network` is on. Hand all of it
 back to Ringleader.
 None of the subnets are interchangeable. A workstation carrying an egress policy goes in
-`governed_subnet_id`, every other one in `subnet_id`, and `gateway_subnet_id` goes on the
-`Edge` itself as `spec.subnet`. Each additional governed subnet is for one namespace's
-workstations that carry an egress policy.
+`governed_subnet_id`, and every other one in `subnet_id`. `gateway_subnet_id` is for the egress
+gateway VM. It goes in the CloudIdentity's `spec.edgeSubnets` with `governed_subnet_id` beside it, or
+on an `Edge` you declare as `spec.subnet`.
+[Naming the Edge's subnets on a CloudIdentity](../README.md#naming-the-edges-subnets-on-a-cloudidentity)
+shows an example. Each additional governed subnet is for one namespace's workstations that carry an
+egress policy.
 
 Also available:
 
