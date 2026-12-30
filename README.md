@@ -309,7 +309,7 @@ Everything else is on.
 | **Landing-pad network** | VPC/VNet + subnet + egress + a security group / NSG | `create_network` | `CREATE_NETWORK` (AWS, Azure), `network-landing-pad.sh` (GCP) | GCP Cloud NAT, Azure NAT gateway + public IP |
 | **NAT gateway** (AWS) | private route table, so an instance with no public IP has egress | `create_nat_gateway` | `CREATE_NAT_GATEWAY` | yes — hourly **and $0.045/GB** |
 | **Gateway subnet** | where the egress gateway VM runs on AWS and Azure — hand its id back in the CloudIdentity's `spec.edgeSubnets`, or as `Edge.spec.subnet` on an `Edge` you declare, and no gateway is built until an `Edge` has it. On GCP a reserved range that stays empty: the VM runs in the workstations subnet and `spec.subnet` is refused | `create_gateway_subnet` | `CREATE_GATEWAY_SUBNET`, `GATEWAY_CIDR` (GCP) | the subnet, no. On AWS and Azure the gateway VM Ringleader puts in it, **yes**; on GCP nothing is placed in it, and the VM still bills — it just runs in the workstations subnet |
-| **Governed subnet** | an empty subnet for the workstations that gateway governs. On by default on AWS and Azure, **off on GCP**, which governs by network tag instead | `create_governed_subnet` | `CREATE_GOVERNED_SUBNET`, `GOVERNED_CIDR` (GCP) | no |
+| **Governed subnets** | empty subnets for the workstations that gateway governs: four by default on AWS and Azure, one for each namespace that runs a gateway. **Off on GCP**, which governs by network tag instead. `additional_governed_subnets = {}` (`ADDITIONAL_GOVERNED_SUBNETS=none`) keeps only the first | `create_governed_subnet` | `CREATE_GOVERNED_SUBNET`, `GOVERNED_CIDR` (GCP) | no |
 | **Egress control** | Ringleader may create and maintain the firewall objects an egress policy compiles to, the routes that steer traffic at the gateway, and the gateway VM itself | `enable_egress_control` | `EGRESS_CONTROL` | only if you declare a policy naming hostnames, which builds the gateway VM |
 | **Workstation identities** | Ringleader may create per-user identities and bind roles to them | `enable_workstation_identities` | `WORKSTATION_IDENTITIES` | no |
 | **Artifact storage** | Ringleader may hold artifact payloads — sealed agent-session transcripts, workflow file outputs, files a box publishes — in a bucket, container or storage account **in your own account** instead of in Ringleader's | `enable_artifact_storage`, and `artifact_storage_bucket` / `artifact_storage_account_name` to name one of yours | `ARTIFACT_STORAGE`, `ARTIFACT_STORAGE_BUCKET` / `ARTIFACT_STORAGE_ACCOUNT` | only the storage itself, and only once payloads land in it |
@@ -430,9 +430,10 @@ proxy, a namespace admin names it in the CloudIdentity for the workstations that
 policy**. Placing a workstation in it is what puts it behind the proxy. On AWS and Azure, a
 workstation with no egress policy loses its egress if it shares a subnet the proxy steers. On those
 two clouds, each Ringleader namespace that runs its own proxy also needs a governed subnet of its
-own. Set `additional_governed_subnets` (`ADDITIONAL_GOVERNED_SUBNETS`
-for `deploy.sh`) to create one for each further namespace. Terraform keys those ids by the labels
-you gave them, the Azure `deploy.sh` prints them, and CloudFormation outputs them by slot number.
+own. A new landing pad there has four: the first, and three more labelled `2`, `3` and `4`. Set
+`additional_governed_subnets` (`ADDITIONAL_GOVERNED_SUBNETS` for `deploy.sh`) to choose the others
+yourself. Terraform keys their ids by label, the Azure `deploy.sh` prints them, and CloudFormation
+outputs them by slot number.
 
 On AWS and Azure, each module also prints a **gateway subnet id** where it created one. A namespace
 admin puts it on the CloudIdentity in `spec.edgeSubnets`, with the governed subnet id beside it.

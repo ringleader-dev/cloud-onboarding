@@ -78,10 +78,11 @@ variable "create_governed_subnet" {
   default = true
 }
 
-# More governed subnets, one per namespace that runs its own proxy. Forwarded below, like the rest.
+# More governed subnets, one per namespace that runs its own proxy. Null lets the module make its
+# default three. Forwarded below, like the rest.
 variable "additional_governed_subnets" {
   type    = map(string)
-  default = {}
+  default = null
 }
 
 # Off by default: VPC flow logs bill per GB and grant Ringleader nothing. Both are forwarded below,

@@ -26,6 +26,7 @@ from pathlib import Path
 
 from check_published_literals import (
     AWS_CFN,
+    AWS_SH,
     AWS_TF,
     AWS_VARS,
     GCP_ONBOARD_SH,
@@ -1071,6 +1072,99 @@ class ThePerOrganizationNarrowingCannotDrift(Rejects):
             "the artifact-storage IAM condition",
         )
 
+
+
+class ANetworkNameCannotBeRenamed(Rejects):
+    """Ringleader finds the onboarded network by these names, in accounts that already carry them."""
+
+    def test_each_aws_terraform_name(self):
+        for resource, old in (
+            ("aws_vpc", 'resource "aws_vpc" "workstations"'),
+            ("aws_subnet.workstations", 'resource "aws_subnet" "workstations"'),
+            ("aws_subnet.governed`", 'resource "aws_subnet" "governed"'),
+            ("aws_subnet.governed_additional", 'resource "aws_subnet" "governed_additional"'),
+            ("aws_subnet.gateway", 'resource "aws_subnet" "gateway"'),
+            ("aws_security_group.workstations`", 'resource "aws_security_group" "workstations"'),
+            ("workstations_inbound_only", 'resource "aws_security_group" "workstations_inbound_only"'),
+        ):
+            with self.subTest(resource):
+                self.assertRejected(self.renamed_in_block(AWS_TF, old, '"ringleader-', '"rl-'), resource)
+
+    def test_each_azure_terraform_name(self):
+        for resource, name in (("workstations", '"workstations"'), ("governed", '"governed"'),
+                               ("governed_additional", '"governed-$'), ("gateway", '"gateway"')):
+            with self.subTest(resource):
+                self.assertRejected(
+                    self.renamed_in_block(AZURE_TF, f'resource "azurerm_subnet" "{resource}"', name, '"rl' + name[1:]),
+                    f"azurerm_subnet.{resource}`",
+                )
+
+    def test_each_gcp_terraform_name(self):
+        for rtype, resource in (("google_compute_network", "workstations"), ("google_compute_subnetwork", "workstations"),
+                                ("google_compute_subnetwork", "governed"), ("google_compute_subnetwork", "gateway")):
+            with self.subTest(f"{rtype}.{resource}"):
+                self.assertRejected(
+                    self.renamed_in_block(GCP_TF, f'resource "{rtype}" "{resource}"', "${var.name_prefix}-", "${var.name_prefix}-x-"),
+                    f"{rtype}.{resource}`",
+                )
+
+    def test_each_cloudformation_name(self):
+        for logical_id in ("Vpc", "Subnet", "GovernedSubnet", "GatewaySubnet", "AdditionalGovernedSubnet1",
+                           "AdditionalGovernedSubnet6", "WorkstationsSecurityGroup", "InboundOnlySecurityGroup"):
+            with self.subTest(logical_id):
+                self.assertRejected(
+                    self.renamed_in_block(AWS_CFN, f"\n  {logical_id}:\n    Type: AWS::EC2::", "ringleader-", "rl-"),
+                    f"`{logical_id}` is named by",
+                )
+
+    def test_a_tag_that_lets_the_caller_rename_a_subnet(self):
+        self.assertRejected(
+            edited((AWS_TF, 'merge(var.tags, { Name = "ringleader-governed" })', 'merge({ Name = "ringleader-governed" }, var.tags)')),
+            "aws_subnet.governed`",
+        )
+
+    def test_each_arm_name(self):
+        for variable, name in (("subnetName", "workstations"), ("governedSubnetName", "governed"), ("gatewaySubnetName", "gateway")):
+            with self.subTest(variable):
+                self.assertRejected(
+                    edited((AZURE_ARM, f'"{variable}": "{name}"', f'"{variable}": "rl-{name}"')), f"`{variable}` is"
+                )
+
+    def test_the_arm_additional_subnets(self):
+        self.assertRejected(
+            edited((AZURE_ARM, "\"name\": \"[concat(variables('governedSubnetName'), '-', items", "\"name\": \"[concat('rl', '-', items")),
+            "not governed-<label>",
+        )
+
+    def renamed_in_block(self, path, anchor, old, new):
+        """The first `old` after `anchor`, replaced. The anchor itself must appear exactly once."""
+        srcs = sources()
+        text = srcs[path]
+        self.assertEqual(text.count(anchor), 1, anchor)
+        head, tail = text.split(anchor)
+        self.assertIn(old, tail)
+        srcs[path] = head + anchor + tail.replace(old, new, 1)
+        return srcs
+
+
+class TheDefaultGovernedSubnetsCannotDrift(Rejects):
+    """A label's range moved on one route is a different subnet by route, and a replaced one on re-apply."""
+
+    def test_moved_on_any_one_route(self):
+        for path, old, new in (
+            (AWS_TF, '"2" = 8', '"2" = 11'),
+            (AZURE_TF, '"3" = 9', '"three" = 9'),
+            (AWS_SH, '="2:8,3:9,4:10"', '="2:8,3:9"'),
+            (AZURE_SH, '="2:8,3:9,4:10"', '="2:10,3:9,4:8"'),
+        ):
+            with self.subTest(path):
+                self.assertRejected(edited((path, old, new)), "default additional governed subnets")
+
+    def test_an_override_is_refused(self):
+        self.assertRejected(
+            edited((AWS_SH, 'DEFAULT_GOVERNED_BLOCKS="2:8,3:9,4:10"', 'DEFAULT_GOVERNED_BLOCKS="${BLOCKS:-}"')),
+            "DEFAULT_GOVERNED_BLOCKS",
+        )
 
 
 class AMissingFileIsLoud(unittest.TestCase):

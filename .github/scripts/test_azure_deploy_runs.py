@@ -10,7 +10,9 @@ Run it:  python3 -m unittest discover -s .github/scripts -t .github/scripts -v
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +37,8 @@ printf '\\n' >> "$CALLS"
 case "$*" in
   "ad app list "*) echo app-id ;;
   "ad sp show "*) echo {PRINCIPAL} ;;
+  "network vnet list "*) [ -z "$LIVE_SUBNETS" ] || echo ringleader-vnet ;;
+  "network vnet subnet list "*addressPrefixes*) printf '%b' "$LIVE_SUBNETS" ;;
   "network vnet show "*) printf 'vnet-id\\neastus\\n' ;;
   "network watcher list "*) printf 'NetworkWatcherRG\\tNetworkWatcher_eastus\\teastus\\n' ;;
 esac
@@ -52,6 +56,7 @@ def run(extra: dict[str, str] | None = None) -> tuple[subprocess.CompletedProces
         calls.write_text("")
         env = dict(os.environ)
         env.update(BASE_ENV)
+        env["LIVE_SUBNETS"] = ""
         env.update(extra or {})
         env["CALLS"] = str(calls)
         env["PATH"] = f"{bindir}{os.pathsep}{env['PATH']}"
@@ -87,6 +92,63 @@ class EveryGrantIsMadeInTheResourceGroup(unittest.TestCase):
         self.assertEqual(len(outside), 1, outside)
         self.assertTrue(outside[0].startswith("deployment group create --resource-group NetworkWatcherRG "), outside[0])
         self.assertIn("azuredeploy-flowlogs.json ", outside[0])
+
+
+def governed(calls: list[str]) -> dict[str, str]:
+    """The additional governed subnets the network deployment was given, by label."""
+    deploy = next(c for c in calls if "azuredeploy-network.json" in c)
+    return json.loads(re.search(r"additionalGovernedSubnets=(\{.*?\})", deploy).group(1))
+
+
+class ANewNetworkGetsSeveralGovernedSubnets(unittest.TestCase):
+    """Three beside the first, in the ranges the Terraform module gives them."""
+
+    def given(self, **env: str) -> dict[str, str]:
+        got, calls = run(env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return governed(calls)
+
+    def test_on_the_defaults(self):
+        self.assertEqual(self.given(), {"2": "10.70.128.0/20", "3": "10.70.144.0/20", "4": "10.70.160.0/20"})
+
+    def test_in_a_vnet_range_of_your_own(self):
+        self.assertEqual(self.given(VNET_CIDR="172.16.0.0/16")["4"], "172.16.160.0/20")
+
+    def test_one_that_overlaps_a_range_you_gave_is_left_out(self):
+        self.assertEqual(self.given(SUBNET_CIDR="10.70.128.0/19"), {"4": "10.70.160.0/20"})
+
+    def test_none_where_the_derived_workstations_subnet_takes_their_half(self):
+        self.assertEqual(self.given(VNET_CIDR="10.9.0.0/23"), {})
+        self.assertEqual(sorted(self.given(VNET_CIDR="10.9.0.0/23", SUBNET_CIDR="10.9.0.0/26")), ["2", "3", "4"])
+
+    def test_none_when_you_turn_them_off(self):
+        for env in ({"CREATE_GOVERNED_SUBNET": "false"}, {"EGRESS_CONTROL": "0"}, {"ADDITIONAL_GOVERNED_SUBNETS": "none"}):
+            with self.subTest(env):
+                self.assertEqual(self.given(**env), {})
+
+    def test_your_own_list_replaces_them(self):
+        self.assertEqual(self.given(ADDITIONAL_GOVERNED_SUBNETS="team-a=10.70.208.0/20"), {"team-a": "10.70.208.0/20"})
+
+    def test_a_bad_list_stops_the_run_before_it_creates_anything(self):
+        got, calls = run({"ADDITIONAL_GOVERNED_SUBNETS": "Team_A=10.70.208.0/20"})
+        self.assertNotEqual(got.returncode, 0)
+        self.assertEqual(calls, [])
+
+
+class AnExistingNetworkKeepsWhatItHas(unittest.TestCase):
+    """The VNet's subnets are deployed as one list, so one the script does not pass is deleted."""
+
+    FIRST = "workstations\\t10.70.1.0/24\\ngoverned\\t10.70.224.0/20\\ngateway\\t10.70.240.0/24\\n"
+
+    def test_a_vnet_with_one_governed_subnet_gains_none(self):
+        got, calls = run({"LIVE_SUBNETS": self.FIRST})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(governed(calls), {})
+
+    def test_the_additional_ones_it_has_are_passed_back(self):
+        got, calls = run({"LIVE_SUBNETS": self.FIRST + "governed-2\\t10.70.128.0/20\\ngoverned-team-a\\t10.70.208.0/20\\n"})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(governed(calls), {"2": "10.70.128.0/20", "team-a": "10.70.208.0/20"})
 
 
 if __name__ == "__main__":

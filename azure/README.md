@@ -440,36 +440,58 @@ What it gets and what it deliberately does not:
 A proxy steers a whole subnet, so every workstation in a steered subnet should belong to the
 Ringleader namespace that runs the proxy. A proxy takes the egress of any other workstation in its
 subnet. So each namespace that runs its own proxy needs a governed subnet of its own.
-`create_governed_subnet` makes the first, and `additional_governed_subnets` makes one more for each
-further namespace:
+`create_governed_subnet` makes the first. While `enable_egress_control` is on too, a new landing pad
+gets three more:
+
+| subnet | range | in a first region |
+|---|---|---|
+| `governed-2` | the 9th sixteenth of the VNet | `10.70.128.0/20` |
+| `governed-3` | the 10th | `10.70.144.0/20` |
+| `governed-4` | the 11th | `10.70.160.0/20` |
+
+A range is left out when it overlaps one you gave another subnet. All three are left out when a
+sixteenth of the VNet is smaller than Azure allows a subnet to be. Terraform also leaves out a range
+that overlaps a subnet already in the VNet, whoever made it.
+
+To choose them yourself, set `additional_governed_subnets`. What you set replaces the three, so keep
+the ones you have in the list when you add one:
 
 ```hcl
 additional_governed_subnets = {
-  team-a = "10.70.208.0/20"
-  team-b = "10.70.192.0/20"
+  "2"    = "10.70.128.0/20"
+  "3"    = "10.70.144.0/20"
+  "4"    = "10.70.160.0/20"
+  team-a = "10.70.176.0/20"
 }
 ```
 ```bash
-ADDITIONAL_GOVERNED_SUBNETS=team-a=10.70.208.0/20,team-b=10.70.192.0/20 ./deploy.sh
+ADDITIONAL_GOVERNED_SUBNETS=2=10.70.128.0/20,3=10.70.144.0/20,4=10.70.160.0/20,team-a=10.70.176.0/20 ./deploy.sh
 ```
+
+For no subnet beside the first, set it to `{}`, or to `none` for `deploy.sh`.
+
+**On a landing pad you already applied**, Terraform adds the three on the next apply and changes
+nothing else. `deploy.sh` adds none to a network that exists. It keeps the subnets the network has,
+and makes more only when you list them.
 
 Each entry becomes a subnet named `governed-<label>`, built exactly like the governed subnet above.
 The label names the subnet and keys the `additional_governed_subnet_ids` output. Ringleader never
-reads it, so use the name of the namespace that will use the subnet. Name each id as `spec.subnet`
+reads the label. Name each id as `spec.subnet`
 in that namespace's CloudIdentity for its workstations that carry an egress policy. That claims the
 subnet for the namespace, so Ringleader refuses another namespace's workstation in it.
 [Setting these values on a CloudIdentity](#setting-these-values-on-a-cloudidentity) shows one.
 
-These subnets have no derived prefix, so write each one out. In a first region, the six `/20`s from
-`10.70.128.0/20` to `10.70.208.0/20` are free and leave the workstations subnet room to grow. A
-prefix outside the VNet, or overlapping another subnet, fails the deployment. Changing an entry's
+In a first region, the six `/20`s from `10.70.128.0/20` to `10.70.208.0/20` are free of every other
+subnet here, and the workstations subnet still has room to grow. A prefix outside the VNet, or overlapping another subnet, fails the deployment. Changing an entry's
 prefix changes the subnet in place, and removing an entry deletes it. Azure refuses both while
 anything is deployed in the subnet. Renaming a label replaces its subnet, which is refused the same
 way.
 
-The ARM path deploys the VNet's subnets as one list, so list every pair on every `deploy.sh` run. A
-pair left out deletes its subnet, and leaving `ADDITIONAL_GOVERNED_SUBNETS` unset deletes them all.
-That is unlike the AWS `deploy.sh`, which keeps them.
+The ARM path deploys the VNet's subnets as one list. When you set `ADDITIONAL_GOVERNED_SUBNETS`, it is
+the whole set: a pair left out of it deletes its subnet, and `none` deletes them all. Leave it unset
+and `deploy.sh` reads the `governed-<label>` subnets the VNet has and keeps them. Any other subnet
+you added to this VNet is not in the list, so a `deploy.sh` run deletes it. The template's own default
+is no additional subnet: `deploy.sh` is what works out the three.
 
 ## Optional: artifact storage in a storage account of yours
 
@@ -775,9 +797,9 @@ The last column is carved whenever `create_flow_logs` is set, and stays empty un
 private endpoint. The range is reserved either way, so turning that switch on later renumbers
 nothing.
 
-Index `0` is what this module has always created, so an existing single-region landing pad
-plans as a **no-op** once you name its location at `0` — nothing is renumbered by adopting
-this, and the one-line addition is the whole migration. Indexes run `0`–`9`
+Index `0` is what this module has always created, so an existing single-region landing pad keeps
+every range it has once you name its location at `0`, and the one-line addition is the whole
+migration. Indexes run `0`–`9`
 (`10.70.0.0/16`–`10.79.0.0/16`). Each cloud has a block of its own — AWS `10.60`–`10.69`, Azure
 `10.70`–`10.79`, GCP `10.80`–`10.89` — so onboarding all three does not overlap them either.
 
@@ -961,7 +983,7 @@ turn flow logs off in a shared group only when nothing else is using the zone.
 | **resource group** | the one you scoped |
 | **subnet id** (only if you created a network) | `terraform output handoff` |
 | **governed subnet id** (only if you turned it on) | `terraform output handoff`. It is the `spec.subnet` of the CloudIdentity for the workstations that carry an egress policy, where the namespace runs a proxy. See [Setting these values on a CloudIdentity](#setting-these-values-on-a-cloudidentity) |
-| **additional governed subnet ids** (only if you added them) | `terraform output handoff`, or printed by `deploy.sh`. One for each further namespace that runs a proxy, used on that namespace's workstations only. See [One governed subnet per namespace that runs a proxy](#one-governed-subnet-per-namespace-that-runs-a-proxy) |
+| **additional governed subnet ids** (three on the defaults) | `terraform output handoff`, or printed by `deploy.sh`. One for each further namespace that runs a proxy, used on that namespace's workstations only. See [One governed subnet per namespace that runs a proxy](#one-governed-subnet-per-namespace-that-runs-a-proxy) |
 | **gateway subnet id** (only if you reserved one) | `terraform output handoff`, or printed by `deploy.sh`. It goes on the CloudIdentity in `spec.edgeSubnets`, beside the governed subnet id, or on an `Edge` you declare yourself as `spec.subnet`. It never goes on a workstation. No gateway VM is built until an `Edge` has it. See [Naming the Edge's subnets on a CloudIdentity](#naming-the-edges-subnets-on-a-cloudidentity) |
 | **`artifact_storage_grant`** (`managed` or `named`) | `terraform output handoff` — the `Storage` object's `spec.grant`, if you want payloads in a storage account of yours |
 | **`artifact_storage_account_name`** (named width only) | `terraform output handoff`, with the container Ringleader should write to. On the managed width Ringleader creates both itself |

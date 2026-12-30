@@ -266,20 +266,267 @@ run "explicit_subnet_overrides_still_win" {
   }
 }
 
-# More governed subnets are opt-in. A landing pad that never sets additional_governed_subnets must
-# plan exactly what it planned before the variable existed, or an unchanged configuration would
-# grow subnets on its next apply.
-run "no_additional_governed_subnet_by_default" {
+# Four governed subnets by default: the one create_governed_subnet makes, and three more in ranges
+# nothing else here takes. The first one stays where it was, so an existing landing pad only gains
+# subnets.
+run "three_additional_governed_subnets_by_default" {
   command = plan
 
   assert {
-    condition     = length(aws_subnet.governed_additional) == 0
-    error_message = "additional_governed_subnets created a subnet with the variable left at its default."
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "expected the additional governed subnets 2, 3 and 4, got ${join(", ", keys(aws_subnet.governed_additional))}"
+  }
+
+  assert {
+    condition     = aws_subnet.governed_additional["2"].cidr_block == "10.60.128.0/20" && aws_subnet.governed_additional["3"].cidr_block == "10.60.144.0/20" && aws_subnet.governed_additional["4"].cidr_block == "10.60.160.0/20"
+    error_message = "a default additional governed subnet moved. A subnet cannot be renumbered once it is applied."
+  }
+
+  assert {
+    condition     = aws_subnet.governed_additional["2"].tags["Name"] == "ringleader-governed-2" && !aws_subnet.governed_additional["2"].map_public_ip_on_launch
+    error_message = "a default additional governed subnet is not built like the first one."
   }
 
   assert {
     condition     = output.governed_subnet_cidr == "10.60.224.0/20"
     error_message = "the default governed subnet moved: got ${output.governed_subnet_cidr}"
+  }
+}
+
+# An explicit value wins whole, and {} is an explicit value.
+run "an_empty_map_makes_no_additional_governed_subnet" {
+  command = plan
+
+  variables {
+    additional_governed_subnets = {}
+  }
+
+  assert {
+    condition     = length(aws_subnet.governed_additional) == 0
+    error_message = "additional_governed_subnets = {} still made an additional governed subnet."
+  }
+}
+
+# The derived subnets follow the two switches that make a governed subnet useful.
+run "no_additional_governed_subnet_without_the_first" {
+  command = plan
+
+  variables {
+    create_governed_subnet = false
+  }
+
+  assert {
+    condition     = length(aws_subnet.governed_additional) == 0
+    error_message = "create_governed_subnet = false still made an additional governed subnet."
+  }
+}
+
+run "no_additional_governed_subnet_without_egress_control" {
+  command = plan
+
+  variables {
+    enable_egress_control = false
+  }
+
+  assert {
+    condition     = length(aws_subnet.governed_additional) == 0
+    error_message = "enable_egress_control = false still made an additional governed subnet."
+  }
+}
+
+run "the_derived_governed_subnets_follow_a_custom_range" {
+  command = plan
+
+  variables {
+    vpc_cidr = "172.16.0.0/16"
+  }
+
+  assert {
+    condition     = aws_subnet.governed_additional["2"].cidr_block == "172.16.128.0/20"
+    error_message = "a derived governed subnet did not follow an explicit vpc_cidr."
+  }
+}
+
+# A range the operator already gave to another subnet is not taken twice, and the labels that still
+# fit keep their own ranges. This override contains the ranges of 2 and 3, and stops short of 4.
+run "a_derived_range_that_overlaps_a_custom_subnet_is_left_out" {
+  command = plan
+
+  variables {
+    subnet_cidr = "10.60.128.0/19"
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["4"]) && aws_subnet.governed_additional["4"].cidr_block == "10.60.160.0/20"
+    error_message = "expected only 4, in its own range, beside a workstations subnet that covers 2 and 3."
+  }
+}
+
+# The same the other way round: a small custom subnet inside a derived range.
+run "a_custom_subnet_inside_a_derived_range_leaves_it_out" {
+  command = plan
+
+  variables {
+    gateway_subnet_cidr = "10.60.175.0/24"
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "3"])
+    error_message = "expected 2 and 3 beside a gateway subnet inside the range of 4."
+  }
+}
+
+# A VPC too small to split into sixteenths the cloud accepts gets none, rather than an apply that fails.
+run "a_small_range_derives_no_additional_governed_subnet" {
+  command = plan
+
+  variables {
+    vpc_cidr             = "192.168.0.0/25"
+    subnet_cidr          = "192.168.0.0/28"
+    governed_subnet_cidr = "192.168.0.16/28"
+    gateway_subnet_cidr  = "192.168.0.32/28"
+  }
+
+  assert {
+    condition     = length(aws_subnet.governed_additional) == 0
+    error_message = "a VPC too small for the derived subnets still planned one."
+  }
+}
+
+# The live network. A subnet carved by hand in a derived range is left where it is and that label is
+# dropped, because creating it would fail at the cloud API.
+run "a_subnet_carved_by_hand_is_left_alone" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.150.0/24", tags = { Name = "carved-by-hand" } }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "4"])
+    error_message = "expected 3 to give way to a subnet already in its range, got ${join(", ", keys(aws_subnet.governed_additional))}"
+  }
+}
+
+# The second apply sees the subnets the first one made. Reading them as somebody else's would plan
+# to delete them.
+run "the_derived_subnets_do_not_displace_themselves" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.144.0/20", tags = { Name = "ringleader-governed-3" } }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "a derived governed subnet that exists was planned for deletion."
+  }
+}
+
+# A provider with ignore_tags on Name shows the subnets of an earlier apply without their names.
+run "a_derived_subnet_whose_name_is_hidden_is_kept" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1", "subnet-2", "subnet-3"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.128.0/20", tags = {} }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-2"]
+    values = { cidr_block = "10.60.144.0/20", tags = {} }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-3"]
+    values = { cidr_block = "10.60.160.0/20", tags = { Owner = "network" } }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "a derived governed subnet whose Name tag is hidden was planned for deletion."
+  }
+}
+
+# Only a subnet at exactly a derived range can be ours, so an unnamed one inside it still wins.
+run "an_unnamed_subnet_at_another_range_is_left_alone" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.144.0/24", tags = {} }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "4"])
+    error_message = "expected 3 to give way to an unnamed subnet that only overlaps its range."
+  }
+}
+
+# The same range under a different name is somebody else's subnet.
+run "a_subnet_with_another_name_at_a_derived_range_is_left_alone" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.144.0/20", tags = { Name = "carved-by-hand" } }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "4"])
+    error_message = "expected 3 to give way to a subnet of another name at exactly its range."
   }
 }
 

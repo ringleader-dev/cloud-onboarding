@@ -307,22 +307,38 @@ variable "governed_subnet_prefix" {
 
 variable "additional_governed_subnets" {
   type        = map(string)
-  default     = {}
+  default     = null
   description = <<-EOT
     More governed subnets, beside the one create_governed_subnet reserves: a map of a label you
-    choose to that subnet's address prefix. Empty by default. Needs create_network.
+    choose to that subnet's address prefix. Needs create_network.
 
     A gateway steers a whole subnet, and a subnet belongs to one Ringleader namespace, so each
-    namespace that runs its own gateway needs a governed subnet of its own. Add one entry per
-    such namespace beyond the first. The label only names the subnet (governed-<label>) and keys
-    it in the additional_governed_subnet_ids output. It means nothing to Ringleader, so naming
-    it after the namespace that will use the subnet is a convenient choice.
+    namespace that runs its own gateway needs a governed subnet of its own. The label only names
+    the subnet (governed-<label>) and keys it in the additional_governed_subnet_ids output. It
+    means nothing to Ringleader.
+
+    Unset -- the default -- makes three, labelled "2", "3" and "4", for four governed subnets in
+    all. They take the 9th, 10th and 11th sixteenths of vnet_address_space: 10.70.128.0/20,
+    10.70.144.0/20 and 10.70.160.0/20 on the default range. A derived range that overlaps another
+    subnet of this module, or any subnet already in the VNet, is left out. Nothing is derived when
+    create_governed_subnet or enable_egress_control is false, or when a sixteenth of the VNet is
+    smaller than Azure allows a subnet to be.
+
+    A map you set replaces the derived one whole, and {} makes no additional subnet. So to add a
+    fifth governed subnet, write out the three you have beside it, or the apply deletes them:
+
+      additional_governed_subnets = {
+        "2"    = "10.70.128.0/20"
+        "3"    = "10.70.144.0/20"
+        "4"    = "10.70.160.0/20"
+        team-a = "10.70.176.0/20"
+      }
 
     Each subnet is built exactly like the governed subnet above: the workstations NSG, no route
-    table, no NAT gateway, and default outbound access disabled. There is no derived default, so
-    each prefix must be written out. It must sit inside vnet_address_space and overlap no other
-    subnet, or the apply fails. On the default VNet range, the six /20s from 10.70.128.0/20 to
-    10.70.208.0/20 are free and leave the workstations prefix room to grow.
+    table, no NAT gateway, and default outbound access disabled. A prefix you write must sit inside
+    vnet_address_space and overlap no other subnet, or the apply fails. If vnet_address_space
+    comes from a resource that the same apply creates, set this map, because the default needs
+    that range at plan time.
 
     Changing an entry's prefix changes the subnet in place, renaming a label replaces the subnet,
     and removing an entry deletes it. Azure refuses all three while anything is deployed in the
@@ -330,7 +346,7 @@ variable "additional_governed_subnets" {
   EOT
 
   validation {
-    condition     = alltrue([for label, prefix in var.additional_governed_subnets : can(regex("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", label)) && can(cidrhost(prefix, 0))])
+    condition     = var.additional_governed_subnets == null ? true : alltrue([for label, prefix in var.additional_governed_subnets : can(regex("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", label)) && can(cidrhost(prefix, 0))])
     error_message = "additional_governed_subnets maps a label of lowercase letters, digits and hyphens (at most 40 characters, starting and ending with a letter or digit) to a CIDR block, e.g. { team-a = \"10.70.208.0/20\" }."
   }
 }
@@ -455,9 +471,9 @@ variable "region_indexes" {
       }
 
     Index 0 is 10.70.0.0/16, the range this module has always created, so naming your current
-    location at 0 plans as a no-op. The declaration is what buys the enforcement: there is no
-    signal in a fresh Terraform state that says "this is the second region", so a module that
-    accepted silence would hand a second apply the first one's range without a word. Naming
+    location at 0 keeps every range you have. The declaration is what buys the enforcement: there
+    is no signal in a fresh Terraform state that says "this is the second region", so a module
+    that accepted silence would hand a second apply the first one's range without a word. Naming
     them is the signal.
 
     Onboarding a SECOND region: add it to the map and use the SAME map in BOTH regions' tfvars.

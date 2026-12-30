@@ -118,13 +118,15 @@ deploy. See
 [`../README.md`](../README.md#and-a-subnet-for-the-workstations-that-proxy-governs). Set it to
 `false` to skip.
 
-`ADDITIONAL_GOVERNED_SUBNETS` makes one more governed subnet for each further namespace that runs its
-own proxy, as `label=cidr` pairs separated by commas (`team-a=10.70.208.0/20,team-b=10.70.192.0/20`).
-Each pair becomes a subnet named `governed-<label>`, built like the governed subnet, and `deploy.sh`
-prints its id, which ends in that name. The template takes the pairs as the
-`additionalGovernedSubnets` object and outputs `additionalGovernedSubnetIds`. The VNet's subnets are
-deployed as one list, so list every pair on every run. A pair left out deletes its subnet, and
-leaving the variable unset deletes them all. See
+A new VNet also gets three more governed subnets, `governed-2`, `governed-3` and `governed-4`, for
+further namespaces that run their own proxy. `ADDITIONAL_GOVERNED_SUBNETS` replaces the three with
+`label=cidr` pairs of your own, separated by commas, and `none` makes none. Each pair becomes a subnet
+named `governed-<label>`, built like the governed subnet, and `deploy.sh` prints its id, which ends in
+that name. The template takes the pairs as the `additionalGovernedSubnets` object, empty by default,
+and outputs `additionalGovernedSubnetIds`. The VNet's subnets are deployed as one list, so a pair left
+out of a list you set deletes its subnet. With the variable unset, `deploy.sh` reads the
+`governed-<label>` subnets an existing VNet has and passes them back. If you deploy the template by
+hand, pass them yourself. See
 [`../README.md`](../README.md#one-governed-subnet-per-namespace-that-runs-a-proxy).
 
 `EGRESS_CONTROL` is separate and goes on the **role**, not the network: it adds the NSG
