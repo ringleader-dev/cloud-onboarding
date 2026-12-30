@@ -514,6 +514,11 @@ A range is left out when it overlaps one you gave another subnet. All three are 
 sixteenth of the VPC is smaller than AWS allows a subnet to be. Terraform also leaves out a range
 that overlaps a subnet already in the VPC, whoever made it.
 
+Terraform knows its own three by range and `Name` tag, so leave those tags as the module sets them. If
+something gives one of the three another `Name`, the next plan reads the subnet as somebody else's and
+deletes it. Where a tool renames subnets, write the three out in `additional_governed_subnets` as
+below, and the tags do not matter.
+
 To choose them yourself, set `additional_governed_subnets`. What you set replaces the three, so keep
 the ones you have in the list when you add one:
 

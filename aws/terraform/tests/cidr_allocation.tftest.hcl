@@ -445,6 +445,91 @@ run "the_derived_subnets_do_not_displace_themselves" {
   }
 }
 
+# A provider with ignore_tags on Name shows the subnets of an earlier apply without their names.
+run "a_derived_subnet_whose_name_is_hidden_is_kept" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1", "subnet-2", "subnet-3"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.128.0/20", tags = {} }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-2"]
+    values = { cidr_block = "10.60.144.0/20", tags = {} }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-3"]
+    values = { cidr_block = "10.60.160.0/20", tags = { Owner = "network" } }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "a derived governed subnet whose Name tag is hidden was planned for deletion."
+  }
+}
+
+# Only a subnet at exactly a derived range can be ours, so an unnamed one inside it still wins.
+run "an_unnamed_subnet_at_another_range_is_left_alone" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.144.0/24", tags = {} }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "4"])
+    error_message = "expected 3 to give way to an unnamed subnet that only overlaps its range."
+  }
+}
+
+# The same range under a different name is somebody else's subnet.
+run "a_subnet_with_another_name_at_a_derived_range_is_left_alone" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpcs.existing[0]
+    values = { ids = ["vpc-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnets.existing[0]
+    values = { ids = ["subnet-1"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.existing["subnet-1"]
+    values = { cidr_block = "10.60.144.0/20", tags = { Name = "carved-by-hand" } }
+  }
+
+  assert {
+    condition     = toset(keys(aws_subnet.governed_additional)) == toset(["2", "4"])
+    error_message = "expected 3 to give way to a subnet of another name at exactly its range."
+  }
+}
+
 # Each entry is its own subnet, keyed by its label, and built like the default governed subnet:
 # no public IPs, and a name that says which label it came from. The default governed subnet stays
 # where it was, so adding entries never renumbers a landing pad.

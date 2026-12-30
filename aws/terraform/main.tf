@@ -1028,15 +1028,16 @@ data "aws_subnet" "existing" {
 
 locals {
   # The subnets the derivation made on an earlier apply are in the VPC too, and are not in the way.
-  # They are the ones that carry both the name and the range it gives a label.
+  # They are the ones at exactly a derived range that carry that label's name, or no name at all: a
+  # provider with ignore_tags can hide the Name. A subnet there with a different name is not ours.
   taken_subnet_ranges = [
     for cidr in concat(
       [local.subnet_cidr, local.governed_subnet_cidr, local.gateway_subnet_cidr],
       [
         for subnet in data.aws_subnet.existing : subnet.cidr_block
         if !contains(
-          [for label, cidr in local.derived_governed_subnets : "ringleader-governed-${label} ${cidr}"],
-          "${lookup(subnet.tags, "Name", "")} ${subnet.cidr_block}",
+          flatten([for label, cidr in local.derived_governed_subnets : ["ringleader-governed-${label} ${cidr}", " ${cidr}"]]),
+          "${try(subnet.tags["Name"], "")} ${subnet.cidr_block}",
         )
       ],
     ) : cidr if can(regex("^[0-9.]+/[0-9]+$", cidr))
