@@ -64,7 +64,7 @@ output "governed_subnet_prefix" {
 
 output "additional_governed_subnet_ids" {
   value       = { for label, subnet in azurerm_subnet.governed_additional : label => subnet.id }
-  description = "The subnets additional_governed_subnets created, keyed by your label. Each one is for ONE Ringleader namespace: name it as providerConfig.azure.subnetId on that namespace's workstations that carry an egress policy, and never give two namespaces the same one. governed_subnet_id is a separate subnet, for a namespace of its own."
+  description = "The governed subnets beside governed_subnet_id, keyed by label: \"2\", \"3\" and \"4\" by default, or the labels you set in additional_governed_subnets. Each one is for ONE Ringleader namespace: name it as providerConfig.azure.subnetId on that namespace's workstations that carry an egress policy, and never give two namespaces the same one. governed_subnet_id is a separate subnet, for a namespace of its own."
 }
 
 output "role_extras_granted" {
@@ -100,8 +100,8 @@ output "handoff" {
 
     THREE subnet ids beside any additional ones, and they are not interchangeable: a workstation that carries an egress
     policy goes in governed_subnet_id, and every other one in subnet_id.
-    additional_governed_subnet_ids holds one more governed subnet per entry you added, each for
-    one namespace's workstations only.
+    additional_governed_subnet_ids holds the other governed subnets, by label, each for one
+    namespace's workstations only.
 
     gateway_subnet_id is for the gateway VM, which cannot sit in a subnet it steers. Put it on
     the CloudIdentity with governed_subnet_id beside it:

@@ -46,6 +46,7 @@ OPENSSL_STUB = "#!/bin/sh\ncat > /dev/null\necho 'sha1 Fingerprint=" + ":".join(
 AWS_STUB = f"""#!/bin/sh
 printf '%s\\n' "$*" >> "$CALLS"
 case "$*" in
+  *describe-stacks*SubnetId*) [ -z "${{NO_STACK-}}" ] || {{ echo "$NO_STACK" >&2; exit 254; }}; echo "${{STACK_SUBNET-subnet-0123}}" ;;
   *describe-stacks*VpcId*) echo "${{STACK_VPC-{VPC_ID}}}" ;;
   *describe-security-groups*) echo "{GROUP_ID}" ;;
   *describe-security-group-rules*false*) printf '%s\\n' "$INBOUND" ;;
@@ -250,6 +251,75 @@ class TheSpotRoleIsCreatedOnlyWhenAskedForAndMissing(unittest.TestCase):
         got, calls = run({"CREATE_SPOT_SERVICE_LINKED_ROLE": "yes"})
         self.assertNotEqual(got.returncode, 0)
         self.assertEqual(calls, [])
+
+
+MISSING = "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id ringleader-onboarding does not exist"
+
+
+def governed(calls: list[str]) -> dict[str, str]:
+    """The additional governed subnets the stack deploy was given, by label. None when it was given no slot."""
+    deploy = next(c for c in calls if c.startswith("cloudformation deploy "))
+    values = dict(word.split("=", 1) for word in deploy.split() if word.startswith("AdditionalGovernedSubnet"))
+    if not values:
+        return None
+    slots = [(values[f"AdditionalGovernedSubnet{n}Label"], values[f"AdditionalGovernedSubnet{n}Cidr"]) for n in range(1, 7)]
+    return {label: cidr for label, cidr in slots if cidr}
+
+
+class ANewNetworkGetsSeveralGovernedSubnets(unittest.TestCase):
+    """Three beside the first, in the ranges the Terraform module gives them."""
+
+    def given(self, **env: str) -> dict[str, str]:
+        got, calls = run({"NO_STACK": MISSING, **env})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return governed(calls)
+
+    def test_on_the_defaults(self):
+        self.assertEqual(self.given(), {"2": "10.60.128.0/20", "3": "10.60.144.0/20", "4": "10.60.160.0/20"})
+
+    def test_in_a_second_region(self):
+        self.assertEqual(self.given(REGION_INDEX="1")["2"], "10.61.128.0/20")
+
+    def test_in_a_vpc_range_of_your_own(self):
+        self.assertEqual(
+            # AWS reads a range by its network address, so the host bits here change nothing.
+            self.given(VPC_CIDR="172.16.64.9/20"),
+            {"2": "172.16.72.0/24", "3": "172.16.73.0/24", "4": "172.16.74.0/24"},
+        )
+
+    def test_one_that_overlaps_a_range_you_gave_is_left_out(self):
+        self.assertEqual(self.given(SUBNET_CIDR="10.60.128.0/19"), {"4": "10.60.160.0/20"})
+        self.assertEqual(self.given(GATEWAY_SUBNET_CIDR="10.60.175.0/24"), {"2": "10.60.128.0/20", "3": "10.60.144.0/20"})
+
+    def test_none_in_a_vpc_too_small_for_them(self):
+        self.assertIsNone(self.given(VPC_CIDR="192.168.0.0/25", SUBNET_CIDR="192.168.0.0/28"))
+
+    def test_none_when_you_turn_them_off(self):
+        for env in ({"CREATE_GOVERNED_SUBNET": "false"}, {"EGRESS_CONTROL": "false"}, {"CREATE_NETWORK": "false"}):
+            with self.subTest(env):
+                self.assertIsNone(self.given(**env))
+        self.assertEqual(self.given(ADDITIONAL_GOVERNED_SUBNETS="none"), {})
+
+    def test_your_own_list_replaces_them(self):
+        self.assertEqual(self.given(ADDITIONAL_GOVERNED_SUBNETS="team-a=10.60.208.0/20"), {"team-a": "10.60.208.0/20"})
+
+    def test_a_stack_without_a_network_yet_counts_as_new(self):
+        got, calls = run({"STACK_SUBNET": ""})
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(sorted(governed(calls)), ["2", "3", "4"])
+
+
+class AnExistingNetworkKeepsWhatItHas(unittest.TestCase):
+    def test_a_re_run_passes_no_slot(self):
+        got, calls = run()
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIsNone(governed(calls), "a slot passed on a re-run changes the subnets of an applied stack")
+
+    def test_a_failed_lookup_deploys_nothing(self):
+        got, calls = run({"NO_STACK": "An error occurred (AccessDenied) when calling the DescribeStacks operation"})
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("AccessDenied", got.stderr)
+        self.assertFalse([c for c in calls if c.startswith("cloudformation deploy ")], calls)
 
 
 if __name__ == "__main__":

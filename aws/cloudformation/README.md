@@ -109,8 +109,11 @@ workstation in there has no egress at all; see
 
 Six optional slots make one more governed subnet for each further namespace that runs its own
 proxy: `AdditionalGovernedSubnet1Label` and `AdditionalGovernedSubnet1Cidr` through
-`AdditionalGovernedSubnet6Label` and `AdditionalGovernedSubnet6Cidr`. `deploy.sh` fills them from
-`ADDITIONAL_GOVERNED_SUBNETS`, and each filled slot outputs `AdditionalGovernedSubnet<n>Id`. See
+`AdditionalGovernedSubnet6Label` and `AdditionalGovernedSubnet6Cidr`. They are empty in the
+template. `deploy.sh` fills the first three when it creates the network, with the labels `2`, `3` and
+`4`, and leaves the slots of an existing network as they are. `ADDITIONAL_GOVERNED_SUBNETS` fills them
+with a list of your own, and each filled slot outputs `AdditionalGovernedSubnet<n>Id`. If you deploy
+the template without `deploy.sh`, fill the slots yourself. See
 [`../README.md`](../README.md#one-governed-subnet-per-namespace-that-runs-a-proxy).
 
 `CreateFlowLogs` (`false`) records a VPC flow log for all traffic in the stack's VPC, into a

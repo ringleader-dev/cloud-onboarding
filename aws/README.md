@@ -501,29 +501,49 @@ the proxy.
 A proxy steers a whole subnet, so every workstation in a steered subnet should belong to the
 Ringleader namespace that runs the proxy. A proxy takes the egress of any other workstation in its
 subnet. So each namespace that runs its own proxy needs a governed subnet of its own.
-`create_governed_subnet` makes the first, and `additional_governed_subnets` makes one more for each
-further namespace:
+`create_governed_subnet` makes the first. While `enable_egress_control` is on too, a new landing pad
+gets three more:
+
+| subnet | range | in a first region |
+|---|---|---|
+| `ringleader-governed-2` | the 9th sixteenth of the VPC | `10.60.128.0/20` |
+| `ringleader-governed-3` | the 10th | `10.60.144.0/20` |
+| `ringleader-governed-4` | the 11th | `10.60.160.0/20` |
+
+A range is left out when it overlaps one you gave another subnet. All three are left out when a
+sixteenth of the VPC is smaller than AWS allows a subnet to be. Terraform also leaves out a range
+that overlaps a subnet already in the VPC, whoever made it.
+
+To choose them yourself, set `additional_governed_subnets`. What you set replaces the three, so keep
+the ones you have in the list when you add one:
 
 ```hcl
 additional_governed_subnets = {
-  team-a = "10.60.208.0/20"
-  team-b = "10.60.192.0/20"
+  "2"    = "10.60.128.0/20"
+  "3"    = "10.60.144.0/20"
+  "4"    = "10.60.160.0/20"
+  team-a = "10.60.176.0/20"
 }
 ```
 ```bash
-ADDITIONAL_GOVERNED_SUBNETS=team-a=10.60.208.0/20,team-b=10.60.192.0/20 ./deploy.sh
+ADDITIONAL_GOVERNED_SUBNETS=2=10.60.128.0/20,3=10.60.144.0/20,4=10.60.160.0/20,team-a=10.60.176.0/20 ./deploy.sh
 ```
+
+For no subnet beside the first, set it to `{}`, or to `none` for `deploy.sh`.
+
+**On a landing pad you already applied**, Terraform adds the three on the next apply and changes
+nothing else. `deploy.sh` adds none to a network that exists. It keeps the subnets the network has,
+and makes more only when you list them.
 
 Each entry becomes a subnet named `ringleader-governed-<label>`, built exactly like the governed
 subnet above. The label names the subnet and keys the `additional_governed_subnet_ids` output.
-Ringleader never reads it, so use the name of the namespace that will use the subnet. Name each id
+Ringleader never reads the label. Name each id
 as `spec.subnet` in that namespace's CloudIdentity for its workstations that carry an egress policy.
 That claims the subnet for the namespace, so Ringleader refuses another namespace's workstation in
 it. [Setting these values on a CloudIdentity](#setting-these-values-on-a-cloudidentity) shows one.
 
-These subnets have no derived range, so write each CIDR out. In a first region, the six `/20`s from
-`10.60.128.0/20` to `10.60.208.0/20` are free and leave the workstations subnet room to grow to a
-`/17`. A CIDR outside the VPC, or overlapping another subnet, fails the apply. Changing an entry's
+In a first region, the six `/20`s from `10.60.128.0/20` to `10.60.208.0/20` are free of every other
+subnet here, and the workstations subnet can still grow to a `/17`. A CIDR outside the VPC, or overlapping another subnet, fails the apply. Changing an entry's
 CIDR replaces its subnet, and removing an entry deletes it. AWS refuses both while an instance is
 still in the subnet. Renaming a label replaces its subnet in Terraform, which is refused the same
 way, and only retags it in CloudFormation.
@@ -533,7 +553,7 @@ The CloudFormation template uses no transform, so it cannot loop over a list: it
 `AdditionalGovernedSubnet<n>Id`, where `<n>` is that position. Add new pairs at the end, and remove
 one by leaving its place empty (`team-a=10.60.208.0/20,,team-c=10.60.176.0/20`). A run that leaves
 `ADDITIONAL_GOVERNED_SUBNETS` unset keeps the subnets the stack already has, and `none` removes them
-all.
+all. The template's own default is no additional subnet: `deploy.sh` is what works out the three.
 
 ### The NAT gateway
 
@@ -820,9 +840,9 @@ in step:
 | `1` | second | `10.61.0.0/16` | `10.61.0.0/20` | `10.61.224.0/20` | `10.61.240.0/24` |
 | `2` | third | `10.62.0.0/16` | `10.62.0.0/20` | `10.62.224.0/20` | `10.62.240.0/24` |
 
-Index `0` is what this module has always created, so an existing single-region landing pad
-plans as a **no-op** once you name its region at `0` — nothing is renumbered by adopting this,
-and the one-line addition is the whole migration. Indexes run `0`–`9`
+Index `0` is what this module has always created, so an existing single-region landing pad keeps
+every range it has once you name its region at `0`, and the one-line addition is the whole
+migration. Indexes run `0`–`9`
 (`10.60.0.0/16`–`10.69.0.0/16`). Each cloud has a block of its own — AWS `10.60`–`10.69`, Azure
 `10.70`–`10.79`, GCP `10.80`–`10.89` — so onboarding all three does not overlap them either.
 

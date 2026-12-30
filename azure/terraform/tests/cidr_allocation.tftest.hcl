@@ -226,20 +226,220 @@ run "explicit_subnet_overrides_still_win" {
   }
 }
 
-# More governed subnets are opt-in. A landing pad that never sets additional_governed_subnets must
-# plan exactly what it planned before the variable existed, or an unchanged configuration would
-# grow subnets on its next apply.
-run "no_additional_governed_subnet_by_default" {
+# Four governed subnets by default: the one create_governed_subnet makes, and three more in ranges
+# nothing else here takes. The first one stays where it was, so an existing landing pad only gains
+# subnets.
+run "three_additional_governed_subnets_by_default" {
   command = plan
 
   assert {
-    condition     = length(azurerm_subnet.governed_additional) == 0 && length(azurerm_subnet_network_security_group_association.governed_additional) == 0
-    error_message = "additional_governed_subnets created a subnet or an NSG association with the variable left at its default."
+    condition     = toset(keys(azurerm_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "expected the additional governed subnets 2, 3 and 4, got ${join(", ", keys(azurerm_subnet.governed_additional))}"
+  }
+
+  assert {
+    condition     = azurerm_subnet.governed_additional["2"].address_prefixes == tolist(["10.70.128.0/20"]) && azurerm_subnet.governed_additional["3"].address_prefixes == tolist(["10.70.144.0/20"]) && azurerm_subnet.governed_additional["4"].address_prefixes == tolist(["10.70.160.0/20"])
+    error_message = "a default additional governed subnet moved. A subnet cannot be renumbered once it is applied."
+  }
+
+  assert {
+    condition     = azurerm_subnet.governed_additional["2"].name == "governed-2" && !azurerm_subnet.governed_additional["2"].default_outbound_access_enabled && length(azurerm_subnet_network_security_group_association.governed_additional) == 3
+    error_message = "a default additional governed subnet is not built like the first one."
   }
 
   assert {
     condition     = output.governed_subnet_prefix == "10.70.224.0/20"
     error_message = "the default governed subnet moved: got ${output.governed_subnet_prefix}"
+  }
+}
+
+# An explicit value wins whole, and {} is an explicit value.
+run "an_empty_map_makes_no_additional_governed_subnet" {
+  command = plan
+
+  variables {
+    additional_governed_subnets = {}
+  }
+
+  assert {
+    condition     = length(azurerm_subnet.governed_additional) == 0
+    error_message = "additional_governed_subnets = {} still made an additional governed subnet."
+  }
+}
+
+# The derived subnets follow the two switches that make a governed subnet useful.
+run "no_additional_governed_subnet_without_the_first" {
+  command = plan
+
+  variables {
+    create_governed_subnet = false
+  }
+
+  assert {
+    condition     = length(azurerm_subnet.governed_additional) == 0
+    error_message = "create_governed_subnet = false still made an additional governed subnet."
+  }
+}
+
+run "no_additional_governed_subnet_without_egress_control" {
+  command = plan
+
+  variables {
+    enable_egress_control = false
+  }
+
+  assert {
+    condition     = length(azurerm_subnet.governed_additional) == 0
+    error_message = "enable_egress_control = false still made an additional governed subnet."
+  }
+}
+
+run "the_derived_governed_subnets_follow_a_custom_range" {
+  command = plan
+
+  variables {
+    vnet_address_space = "172.16.0.0/16"
+  }
+
+  assert {
+    condition     = azurerm_subnet.governed_additional["2"].address_prefixes == tolist(["172.16.128.0/20"])
+    error_message = "a derived governed subnet did not follow an explicit vnet_address_space."
+  }
+}
+
+# A range the operator already gave to another subnet is not taken twice, and the labels that still
+# fit keep their own ranges. This override contains the ranges of 2 and 3, and stops short of 4.
+run "a_derived_range_that_overlaps_a_custom_subnet_is_left_out" {
+  command = plan
+
+  variables {
+    subnet_prefix = "10.70.128.0/19"
+  }
+
+  assert {
+    condition     = toset(keys(azurerm_subnet.governed_additional)) == toset(["4"]) && azurerm_subnet.governed_additional["4"].address_prefixes == tolist(["10.70.160.0/20"])
+    error_message = "expected only 4, in its own range, beside a workstations subnet that covers 2 and 3."
+  }
+}
+
+# The same the other way round: a small custom subnet inside a derived range.
+run "a_custom_subnet_inside_a_derived_range_leaves_it_out" {
+  command = plan
+
+  variables {
+    gateway_subnet_prefix = "10.70.175.0/24"
+  }
+
+  assert {
+    condition     = toset(keys(azurerm_subnet.governed_additional)) == toset(["2", "3"])
+    error_message = "expected 2 and 3 beside a gateway subnet inside the range of 4."
+  }
+}
+
+# A VNet too small to split into sixteenths the cloud accepts gets none, rather than an apply that fails.
+run "a_small_range_derives_no_additional_governed_subnet" {
+  command = plan
+
+  variables {
+    vnet_address_space                      = "192.168.0.0/26"
+    subnet_prefix                           = "192.168.0.0/28"
+    governed_subnet_prefix                  = "192.168.0.16/28"
+    gateway_subnet_prefix                   = "192.168.0.32/28"
+    flow_log_private_endpoint_subnet_prefix = "192.168.0.64/28"
+  }
+
+  assert {
+    condition     = length(azurerm_subnet.governed_additional) == 0
+    error_message = "a VNet too small for the derived subnets still planned one."
+  }
+}
+
+# The live network. A subnet carved by hand in a derived range is left where it is and that label is
+# dropped, because creating it would fail at the cloud API.
+run "a_subnet_carved_by_hand_is_left_alone" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_resources.existing_vnet[0]
+    values = {
+      resources = [{
+        id                  = "vnet-1"
+        location            = "eastus"
+        name                = "ringleader-vnet"
+        resource_group_name = "Ringleader-Workstations"
+        tags                = {}
+        type                = "Microsoft.Network/virtualNetworks"
+      }]
+    }
+  }
+
+  override_data {
+    target = data.azurerm_virtual_network.existing[0]
+    values = { subnets = ["carved-by-hand"] }
+  }
+
+  override_data {
+    target = data.azurerm_subnet.existing["carved-by-hand"]
+    values = { address_prefixes = ["10.70.150.0/24"] }
+  }
+
+  assert {
+    condition     = toset(keys(azurerm_subnet.governed_additional)) == toset(["2", "4"])
+    error_message = "expected 3 to give way to a subnet already in its range, got ${join(", ", keys(azurerm_subnet.governed_additional))}"
+  }
+}
+
+# The same VNet name in another resource group is another landing pad's.
+run "a_vnet_in_another_resource_group_is_not_this_one" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_resources.existing_vnet[0]
+    values = {
+      resources = [{
+        id                  = "vnet-1"
+        location            = "eastus"
+        name                = "ringleader-vnet"
+        resource_group_name = "another-group"
+        tags                = {}
+        type                = "Microsoft.Network/virtualNetworks"
+      }]
+    }
+  }
+
+  assert {
+    condition     = length(data.azurerm_virtual_network.existing) == 0 && toset(keys(azurerm_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "a VNet in another resource group was read as this landing pad's."
+  }
+}
+
+# The second apply sees the subnets the first one made. Reading them as somebody else's would plan
+# to delete them.
+run "the_derived_subnets_do_not_displace_themselves" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_resources.existing_vnet[0]
+    values = {
+      resources = [{
+        id                  = "vnet-1"
+        location            = "eastus"
+        name                = "ringleader-vnet"
+        resource_group_name = "Ringleader-Workstations"
+        tags                = {}
+        type                = "Microsoft.Network/virtualNetworks"
+      }]
+    }
+  }
+
+  override_data {
+    target = data.azurerm_virtual_network.existing[0]
+    values = { subnets = ["governed-3"] }
+  }
+
+  assert {
+    condition     = toset(keys(azurerm_subnet.governed_additional)) == toset(["2", "3", "4"])
+    error_message = "a derived governed subnet that exists was planned for deletion."
   }
 }
 

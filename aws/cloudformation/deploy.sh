@@ -50,7 +50,8 @@
 #                namespace that runs its own gateway, as label=cidr
 #                pairs separated by commas. A pair's position is its
 #                slot, so leave a gap (a,,c) to remove one. "none"
-#                removes them all       (default: unset, which keeps the stack's)
+#                removes them all. Unset makes three when the stack
+#                gets its network, and later keeps the stack's  (default: unset)
 #   CREATE_FLOW_LOGS  true|false: record VPC flow logs for the VPC
 #                into a CloudWatch Logs group this stack creates.
 #                Bills per GB ingested and stored. Needs
@@ -201,6 +202,57 @@ if ! printf '%s' "$THUMBPRINT" | grep -Eq '^[0-9a-f]{40}$'; then
   echo "failed to compute the issuer TLS thumbprint for ${ISSUER_HOST}" >&2; exit 1
 fi
 
+# The default subnets, as label:sixteenth pairs. Each takes one sixteenth of the VPC, counted from 0:
+# a /20 on a /16. The Terraform module makes the same three.
+DEFAULT_GOVERNED_BLOCKS="2:8,3:9,4:10"
+# They are for a new network only. A network that exists keeps the subnets it has, because its free
+# ranges may hold subnets this stack knows nothing of. The stack outputs SubnetId once it has a network.
+# Only a missing stack may fail the lookup: any other failure stops the run with the error AWS gave.
+if [ -z "$ADDITIONAL_GOVERNED_SUBNETS" ] && [ "$CREATE_NETWORK" = "true" ] && [ "$CREATE_GOVERNED_SUBNET" = "true" ] && [ "$EGRESS_CONTROL" = "true" ]; then
+  if ! STACK_SUBNET="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_NAME" \
+    --query "Stacks[0].Outputs[?OutputKey=='SubnetId'].OutputValue" --output text 2>&1)"; then
+    if [[ "$STACK_SUBNET" != *"does not exist"* ]]; then
+      echo "looking up stack ${STACK_NAME} failed, so nothing was deployed: ${STACK_SUBNET}" >&2
+      exit 1
+    fi
+    STACK_SUBNET=""
+  fi
+  if [[ "$STACK_SUBNET" != *subnet-* ]]; then
+    # The first range is the VPC's and the rest are ranges you gave its other subnets. A default that
+    # overlaps one of those is left out. All are left out when a sixteenth of the VPC is smaller than the
+    # /28 AWS allows, or when a range is not one this can read, which AWS refuses by itself.
+    ADDITIONAL_GOVERNED_SUBNETS=$(awk -v pairs="$DEFAULT_GOVERNED_BLOCKS" -v smallest=28 \
+      -v ranges="${VPC_CIDR:-10.$((60 + REGION_INDEX)).0.0/16} $SUBNET_CIDR $GOVERNED_SUBNET_CIDR $GATEWAY_SUBNET_CIDR" '
+      function size(cidr,  part) { split(cidr, part, "/"); return 2 ^ (32 - part[2]) }
+      function low_end(cidr,  part) {
+        split(cidr, part, /[.\/]/)
+        return int((((part[1] * 256 + part[2]) * 256 + part[3]) * 256 + part[4]) / size(cidr)) * size(cidr)
+      }
+      BEGIN {
+        count = split(ranges, range, " ")
+        for (i = 1; i <= count; i++) if (range[i] !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) exit
+        split(range[1], net, "/")
+        bits = net[2] + 4
+        if (bits > smallest) exit
+        step = 2 ^ (32 - bits)
+        wanted = split(pairs, pair, ",")
+        for (p = 1; p <= wanted; p++) {
+          split(pair[p], want, ":")
+          start = low_end(range[1]) + want[2] * step
+          free = 1
+          for (i = 2; i <= count; i++) {
+            low = low_end(range[i])
+            if (start < low + size(range[i]) && low < start + step) free = 0
+          }
+          if (!free) continue
+          out = out sep want[1] "=" int(start / 16777216) "." int(start / 65536) % 256 "." int(start / 256) % 256 "." start % 256 "/" bits
+          sep = ","
+        }
+        print out
+      }')
+  fi
+fi
+
 echo ">> region:        $REGION"
 echo ">> issuer:        $ISSUER"
 echo ">> audience:      $AUDIENCE"
@@ -262,9 +314,10 @@ fi
 # subnet, so add new pairs at the end, and remove one by leaving its place empty
 # (team-a=10.60.208.0/20,,team-c=10.60.176.0/20) rather than closing the gap.
 #
-# Like the CIDR overrides above, the slots are passed only when ADDITIONAL_GOVERNED_SUBNETS is set,
-# so a run that does not mention them keeps what the stack has. When it is set, all six are passed,
-# so the list is the whole set. "none" empties every slot, which deletes those subnets.
+# Like the CIDR overrides above, the slots are passed only when ADDITIONAL_GOVERNED_SUBNETS holds
+# something: what you set, or the default three of a new network. So a run that does not mention them
+# on a stack with a network keeps what the stack has. When they are passed, all six are, so the list
+# is the whole set. "none" empties every slot, which deletes those subnets.
 if [ -n "$ADDITIONAL_GOVERNED_SUBNETS" ]; then
   GOVERNED_REST=""
   if [ "$ADDITIONAL_GOVERNED_SUBNETS" != "none" ]; then

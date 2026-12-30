@@ -275,9 +275,9 @@ variable "region_indexes" {
       }
 
     Index 0 is 10.60.0.0/16, the range this module has always created, so naming your current
-    region at 0 plans as a no-op. The declaration is what buys the enforcement: there is no
-    signal in a fresh Terraform state that says "this is the second region", so a module that
-    accepted silence would hand a second apply the first one's range without a word. Naming
+    region at 0 keeps every range you have. The declaration is what buys the enforcement: there
+    is no signal in a fresh Terraform state that says "this is the second region", so a module
+    that accepted silence would hand a second apply the first one's range without a word. Naming
     them is the signal.
 
     Onboarding a SECOND region: add it to the map and use the SAME map in BOTH regions' tfvars.
@@ -513,29 +513,44 @@ variable "governed_subnet_cidr" {
 
 variable "additional_governed_subnets" {
   type        = map(string)
-  default     = {}
+  default     = null
   description = <<-EOT
     More governed subnets, beside the one create_governed_subnet reserves: a map of a label you
-    choose to that subnet's CIDR. Empty by default. Needs create_network.
+    choose to that subnet's CIDR. Needs create_network.
 
     A gateway steers a whole subnet, and a subnet belongs to one Ringleader namespace, so each
-    namespace that runs its own gateway needs a governed subnet of its own. Add one entry per
-    such namespace beyond the first. The label only names the subnet (ringleader-governed-<label>)
-    and keys it in the additional_governed_subnet_ids output. It means nothing to Ringleader, so
-    naming it after the namespace that will use the subnet is a convenient choice.
+    namespace that runs its own gateway needs a governed subnet of its own. The label only names
+    the subnet (ringleader-governed-<label>) and keys it in the additional_governed_subnet_ids
+    output. It means nothing to Ringleader.
+
+    Unset -- the default -- makes three, labelled "2", "3" and "4", for four governed subnets in
+    all. They take the 9th, 10th and 11th sixteenths of vpc_cidr: 10.60.128.0/20,
+    10.60.144.0/20 and 10.60.160.0/20 on the default range. A derived range that overlaps another
+    subnet of this module, or any subnet already in the VPC, is left out. Nothing is derived when
+    create_governed_subnet or enable_egress_control is false, or when a sixteenth of the VPC is
+    smaller than AWS allows a subnet to be.
+
+    A map you set replaces the derived one whole, and {} makes no additional subnet. So to add a
+    fifth governed subnet, write out the three you have beside it, or the apply deletes them:
+
+      additional_governed_subnets = {
+        "2"    = "10.60.128.0/20"
+        "3"    = "10.60.144.0/20"
+        "4"    = "10.60.160.0/20"
+        team-a = "10.60.176.0/20"
+      }
 
     Each subnet is built exactly like the governed subnet above: empty, with no route table, and
-    handing out no public IPs. There is no derived default, so each CIDR must be written out. It
-    must sit inside vpc_cidr and overlap no other subnet, or the apply fails. On the default VPC
-    range, the six /20s from 10.60.128.0/20 to 10.60.208.0/20 are free and leave the
-    workstations range room to grow to a /17.
+    handing out no public IPs. A CIDR you write must sit inside vpc_cidr and overlap no other
+    subnet, or the apply fails. If vpc_cidr comes from a resource that the same apply creates, set
+    this map, because the default needs that range at plan time.
 
     Changing an entry's CIDR replaces its subnet, renaming a label replaces its subnet, and
     removing an entry deletes it. AWS refuses all three while an instance is still in the subnet.
   EOT
 
   validation {
-    condition     = alltrue([for label, cidr in var.additional_governed_subnets : can(regex("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", label)) && can(cidrhost(cidr, 0))])
+    condition     = var.additional_governed_subnets == null ? true : alltrue([for label, cidr in var.additional_governed_subnets : can(regex("^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", label)) && can(cidrhost(cidr, 0))])
     error_message = "additional_governed_subnets maps a label of lowercase letters, digits and hyphens (at most 40 characters, starting and ending with a letter or digit) to a CIDR block, e.g. { team-a = \"10.60.208.0/20\" }."
   }
 }

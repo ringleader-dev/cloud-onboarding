@@ -498,6 +498,11 @@ run "a_watcher_in_another_region_is_refused" {
   }
 
   override_resource {
+    target = azurerm_subnet.governed_additional
+    values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-defaults-test/providers/Microsoft.Network/virtualNetworks/ringleader-vnet/subnets/governed-additional" }
+  }
+
+  override_resource {
     target = azurerm_network_security_group.workstations
     values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-defaults-test/providers/Microsoft.Network/networkSecurityGroups/ringleader-workstations-nsg" }
   }

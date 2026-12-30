@@ -192,6 +192,86 @@ locals {
   flow_log_private_endpoint_subnet_prefix = var.flow_log_private_endpoint_subnet_prefix != null ? var.flow_log_private_endpoint_subnet_prefix : cidrsubnet(local.vnet_address_space, 8, 241)
 }
 
+# --- The additional governed subnets the module makes when you name none ----------------------
+#
+# additional_governed_subnets left null derives the three below. Any map you set wins as it is, {}
+# included. A label's range depends on the VNet's range alone, never on which other labels fit, so a
+# change elsewhere cannot move a subnet that exists.
+#
+# A derived range is dropped, not moved, when it overlaps a range already in use: another subnet of
+# this module, or a subnet that you or anything else put in this VNet. Without that, an apply on a
+# network carved by hand would fail at the cloud API. The lookups read the live VNet by name,
+# because a new VNet's id is unknown at plan time and for_each cannot wait for it. They find nothing
+# before the VNet exists, and they run only when the ranges are derived.
+
+locals {
+  # Label => which sixteenth of the VNet it takes: the 9th, 10th and 11th, which are /20s on a /16.
+  # They sit above the lower half, which stays free for the workstations subnet to grow into.
+  default_governed_blocks = { "2" = 8, "3" = 9, "4" = 10 }
+
+  derive_governed_subnets = var.additional_governed_subnets == null && var.create_network && var.create_governed_subnet && var.enable_egress_control
+
+  # Azure accepts no subnet smaller than a /29, so a VNet smaller than a /25 derives none.
+  derived_governed_subnets = {
+    for label, block in local.default_governed_blocks : label => cidrsubnet(local.vnet_address_space, 4, block)
+    if local.derive_governed_subnets && try(tonumber(split("/", local.vnet_address_space)[1]) <= 25, false)
+  }
+}
+
+# Listed across the subscription and matched to the resource group below. Listing inside a resource
+# group fails when the group does not exist yet, which is so where one configuration creates both.
+data "azurerm_resources" "existing_vnet" {
+  count = local.derive_governed_subnets ? 1 : 0
+  type  = "Microsoft.Network/virtualNetworks"
+  name  = "${var.name_prefix}-vnet"
+}
+
+data "azurerm_virtual_network" "existing" {
+  count = length([
+    for vnet in flatten(data.azurerm_resources.existing_vnet[*].resources) : vnet.id
+    if lower(vnet.resource_group_name) == lower(var.resource_group_name)
+  ]) > 0 ? 1 : 0
+  name                = "${var.name_prefix}-vnet"
+  resource_group_name = var.resource_group_name
+}
+
+data "azurerm_subnet" "existing" {
+  # The subnets these labels made on an earlier apply are in the VNet too, and are not in the way.
+  for_each = setsubtract(
+    toset(flatten(data.azurerm_virtual_network.existing[*].subnets)),
+    [for label in keys(local.default_governed_blocks) : "governed-${label}"],
+  )
+  name                 = each.value
+  virtual_network_name = "${var.name_prefix}-vnet"
+  resource_group_name  = var.resource_group_name
+}
+
+locals {
+  taken_subnet_ranges = [
+    for cidr in concat(
+      [local.subnet_prefix, local.governed_subnet_prefix, local.gateway_subnet_prefix, local.flow_log_private_endpoint_subnet_prefix],
+      flatten([for subnet in data.azurerm_subnet.existing : subnet.address_prefixes]),
+    ) : cidr if can(regex("^[0-9.]+/[0-9]+$", cidr))
+  ]
+
+  # Every range as its first address and its size, which is what the overlap test below needs.
+  governed_ranges = {
+    for cidr in distinct(concat(values(local.derived_governed_subnets), local.taken_subnet_ranges)) : cidr => {
+      first = sum([for i, octet in split(".", cidrhost(cidr, 0)) : tonumber(octet) * pow(256, 3 - i)])
+      size  = pow(2, 32 - tonumber(split("/", cidr)[1]))
+    }
+  }
+
+  additional_governed_subnets = var.additional_governed_subnets != null ? var.additional_governed_subnets : tomap({
+    for label, cidr in local.derived_governed_subnets : label => cidr
+    if alltrue([
+      for taken in local.taken_subnet_ranges :
+      local.governed_ranges[cidr].first >= local.governed_ranges[taken].first + local.governed_ranges[taken].size ||
+      local.governed_ranges[taken].first >= local.governed_ranges[cidr].first + local.governed_ranges[cidr].size
+    ])
+  })
+}
+
 resource "azurerm_virtual_network" "workstations" {
   count               = var.create_network ? 1 : 0
   name                = "${var.name_prefix}-vnet"
@@ -565,12 +645,13 @@ resource "azurerm_subnet_network_security_group_association" "governed" {
   network_security_group_id = azurerm_network_security_group.workstations[0].id
 }
 
-# More governed subnets, one per additional_governed_subnets entry, each built exactly like the one
-# above. A gateway steers a whole subnet and a subnet belongs to one Ringleader namespace, so a
-# second namespace running its own gateway needs a governed subnet of its own. Keyed by the label
-# rather than by position, so adding or removing one entry leaves every other subnet in place.
+# More governed subnets, one per additional_governed_subnets entry, or the derived three when it is
+# null. Each is built exactly like the one above. A gateway steers a whole subnet and a subnet belongs
+# to one Ringleader namespace, so a second namespace running its own gateway needs a governed subnet of
+# its own. Keyed by the label rather than by position, so adding or removing one entry leaves every
+# other subnet in place.
 resource "azurerm_subnet" "governed_additional" {
-  for_each                        = var.create_network ? var.additional_governed_subnets : {}
+  for_each                        = var.create_network ? local.additional_governed_subnets : {}
   name                            = "governed-${each.key}"
   resource_group_name             = var.resource_group_name
   virtual_network_name            = azurerm_virtual_network.workstations[0].name

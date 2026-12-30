@@ -17,7 +17,7 @@ cloud account, by the customer. We do not hold credentials there and cannot re-a
 value that has shipped is permanent in a way an internal constant never is: renaming it here
 does not fix the customers who already applied the old one, it breaks them.
 
-Two classes of literal, judged differently:
+Three classes of literal, judged differently:
 
   * **Ringleader-set** -- Ringleader puts this value on the machine or dials this port, and the
     landing pad must admit exactly it. There is a second guard at the other end, in the
@@ -31,6 +31,9 @@ Two classes of literal, judged differently:
     who runs the shell script would otherwise get landing pads that are not the same landing pad.
     Renaming one of these is legitimate: rename it in every site below AND in this table, in one
     change.
+  * **Network name** -- a name a landing pad gives the network, its subnets and its security groups.
+    Ringleader finds the onboarded network by these names, in accounts that already carry them, so
+    `check_network_names` pins each one at the resource that applies it.
 
 Read as TEXT rather than executed, and every reader fails LOUDLY when its anchor is gone --
 the same standing rules as `check_trust_pins.py`, whose HCL, YAML and shell readers this reuses
@@ -80,6 +83,7 @@ AZURE_TF = "azure/terraform/main.tf"
 AZURE_ARM = "azure/arm/azuredeploy-network.json"
 AZURE_VARS = "azure/terraform/variables.tf"
 AZURE_SH = "azure/arm/deploy.sh"
+AWS_SH = "aws/cloudformation/deploy.sh"
 
 
 # --------------------------------------------------------------------------------------
@@ -489,6 +493,37 @@ def arm_gateway_management_ports(source: str, path: str) -> str:
     return ",".join(ports)
 
 
+def _block_pairs(pairs: list[tuple[str, str]], path: str, name: str) -> str:
+    if not pairs:
+        raise GuardError(
+            f"{path}: `{name}` holds no label and sixteenth this guard can read.\n\n"
+            "  It decides which governed subnets a new landing pad gets and where. Unread, the two\n"
+            "  routes of one cloud are free to put the same name on different ranges."
+        )
+    return ",".join(f"{label}:{block}" for label, block in pairs)
+
+
+def hcl_local_blocks(name: str):
+    """A one-line `locals` map of label to sixteenth, normalised to `label:sixteenth,...`."""
+
+    def read(source: str, path: str) -> str:
+        return _block_pairs(re.findall(r'"([a-z0-9-]+)"\s*=\s*([0-9]+)', hcl_local(name)(source, path)), path, name)
+
+    return read
+
+
+def shell_blocks(name: str):
+    """The same set in a deploy.sh, where it is one quoted literal and the operator cannot override it."""
+
+    def read(source: str, path: str) -> str:
+        found = re.findall(r"\b" + re.escape(name) + r"\+?=(.*)", strip_shell_comments(source))
+        if len(found) != 1:
+            raise GuardError(f"{path}: found {len(found)} assignments to `{name}`, expected exactly 1.")
+        return _block_pairs(re.findall(r"([a-z0-9-]+):([0-9]+)", _unquote(found[0])), path, name)
+
+    return read
+
+
 # --------------------------------------------------------------------------------------
 # The literals
 # --------------------------------------------------------------------------------------
@@ -599,6 +634,23 @@ LITERALS = [
             Site(GCP_SH, "GATEWAY_MANAGEMENT_RULES", shell_gcloud_rules("GATEWAY_MANAGEMENT_RULES")),
             Site(AZURE_TF, "local.gateway_management_ports", hcl_local_port_set("gateway_management_ports")),
             Site(AZURE_ARM, "the allow-management-inbound rule", arm_gateway_management_ports),
+        ],
+    ),
+    Literal(
+        name="the default additional governed subnets, as label:sixteenth of the network",
+        value="2:8,3:9,4:10",
+        other_half="",
+        why=(
+            "A landing pad that names no additional governed subnets gets these three. The label is\n"
+            "  half of a subnet's name and the sixteenth is its range, and neither can change on a\n"
+            "  subnet that is applied: Terraform would replace it, with whatever is in it. The two\n"
+            "  routes of each cloud must also agree, or the same name is a different range by route."
+        ),
+        sites=[
+            Site(AWS_TF, "local.default_governed_blocks", hcl_local_blocks("default_governed_blocks")),
+            Site(AWS_SH, "DEFAULT_GOVERNED_BLOCKS", shell_blocks("DEFAULT_GOVERNED_BLOCKS")),
+            Site(AZURE_TF, "local.default_governed_blocks", hcl_local_blocks("default_governed_blocks")),
+            Site(AZURE_SH, "DEFAULT_GOVERNED_BLOCKS", shell_blocks("DEFAULT_GOVERNED_BLOCKS")),
         ],
     ),
     Literal(
@@ -1209,7 +1261,114 @@ def check_bucket_prefix_wiring(sources: dict[str, str]) -> list[str]:
     return failures
 
 
-PATHS = sorted({s.path for lit in LITERALS for s in lit.sites} | {GCP_TF, GCP_SH, AZURE_VARS, AZURE_SH, AWS_VARS, GCP_VARS})
+# Every name Ringleader finds an onboarded network by, at the resource that applies it. Terraform:
+# the file, the resource type and name, the attribute, and its whole value. On AWS a subnet's and a
+# VPC's name is its Name tag, and the merge is part of the value because its order is what stops a Name
+# in var.tags from winning.
+def _name_tag(name: str) -> str:
+    return f'merge(var.tags, {{ Name = "{name}" }})'
+
+
+TF_NETWORK_NAMES = (
+    (AWS_TF, "aws_vpc", "workstations", "tags", _name_tag("ringleader-workstations")),
+    (AWS_TF, "aws_subnet", "workstations", "tags", _name_tag("ringleader-workstations")),
+    (AWS_TF, "aws_subnet", "governed", "tags", _name_tag("ringleader-governed")),
+    (AWS_TF, "aws_subnet", "governed_additional", "tags", _name_tag("ringleader-governed-${each.key}")),
+    (AWS_TF, "aws_subnet", "gateway", "tags", _name_tag("ringleader-gateway")),
+    (AWS_TF, "aws_security_group", "workstations", "name", '"ringleader-workstations"'),
+    (AWS_TF, "aws_security_group", "workstations_inbound_only", "name", '"ringleader-workstations-inbound-only"'),
+    (AZURE_TF, "azurerm_virtual_network", "workstations", "name", '"${var.name_prefix}-vnet"'),
+    (AZURE_TF, "azurerm_subnet", "workstations", "name", '"workstations"'),
+    (AZURE_TF, "azurerm_subnet", "governed", "name", '"governed"'),
+    (AZURE_TF, "azurerm_subnet", "governed_additional", "name", '"governed-${each.key}"'),
+    (AZURE_TF, "azurerm_subnet", "gateway", "name", '"gateway"'),
+    (GCP_TF, "google_compute_network", "workstations", "name", '"${var.name_prefix}-vpc"'),
+    (GCP_TF, "google_compute_subnetwork", "workstations", "name", '"${var.name_prefix}-workstations"'),
+    (GCP_TF, "google_compute_subnetwork", "additional", "name", '"${var.name_prefix}-workstations-${each.key}"'),
+    (GCP_TF, "google_compute_subnetwork", "governed", "name", '"${var.name_prefix}-governed"'),
+    (GCP_TF, "google_compute_subnetwork", "gateway", "name", '"${var.name_prefix}-gateway"'),
+)
+
+
+def _cfn_name_tag(value: str) -> str:
+    return f"Tags: [{{ Key: Name, Value: {value} }}]"
+
+
+# CloudFormation: the resource's logical id, its type, and the line that names it.
+CFN_NETWORK_NAMES = (
+    ("Vpc", "AWS::EC2::VPC", _cfn_name_tag("ringleader-workstations")),
+    ("Subnet", "AWS::EC2::Subnet", _cfn_name_tag("ringleader-workstations")),
+    ("GovernedSubnet", "AWS::EC2::Subnet", _cfn_name_tag("ringleader-governed")),
+    ("GatewaySubnet", "AWS::EC2::Subnet", _cfn_name_tag("ringleader-gateway")),
+    *(
+        (
+            f"AdditionalGovernedSubnet{slot}",
+            "AWS::EC2::Subnet",
+            _cfn_name_tag(f'!Sub "ringleader-governed-${{AdditionalGovernedSubnet{slot}Label}}"'),
+        )
+        for slot in range(1, 7)
+    ),
+    ("WorkstationsSecurityGroup", "AWS::EC2::SecurityGroup", "GroupName: ringleader-workstations"),
+    ("InboundOnlySecurityGroup", "AWS::EC2::SecurityGroup", "GroupName: ringleader-workstations-inbound-only"),
+)
+
+# The ARM template builds its subnets from variables: the variable holding the name, its value, and the
+# list whose one entry must take its name from that variable.
+ARM_NETWORK_NAMES = (
+    ("subnetName", "workstations", "workstationSubnets"),
+    ("governedSubnetName", "governed", "governedSubnets"),
+    ("gatewaySubnetName", "gateway", "gatewaySubnets"),
+)
+ARM_ADDITIONAL_NAME = "[concat(variables('governedSubnetName'), '-', items(parameters('additionalGovernedSubnets'))"
+
+
+def check_network_names(sources: dict[str, str]) -> list[str]:
+    """Each name Ringleader finds an onboarded network by, held at the resource that applies it.
+
+    Every network already onboarded carries these names, and nothing here can rename one of those. So
+    a renamed subnet is one Ringleader stops finding on new landing pads, while on an existing one
+    the rename replaces the subnet or the group, with whatever is attached to it.
+    """
+    why = (
+        "\n\n  Ringleader finds the onboarded network by this name, and every landing pad already\n"
+        "  applied carries it. A rename here leaves Ringleader finding nothing on a new landing pad,\n"
+        "  and can replace the resource on an existing one."
+    )
+    failures = []
+
+    stripped = {path: strip_hcl_comments(sources[path]) for path in (AWS_TF, AZURE_TF, GCP_TF)}
+    for path, rtype, name, attr, want in TF_NETWORK_NAMES:
+        body = dict(hcl_resources(stripped[path], rtype)).get(name)
+        got = None if body is None else hcl_attr(body, attr)
+        if got != want:
+            failures.append(f"{path}: `{rtype}.{name}` sets `{attr}` to `{got}`, not `{want}`.{why}")
+
+    template = strip_yaml_comments(sources[AWS_CFN])
+    for logical_id, rtype, want in CFN_NETWORK_NAMES:
+        # The resource's own block: everything indented deeper than its logical id.
+        blocks = re.findall(
+            r"^  " + logical_id + r":[ ]*\n    Type: " + re.escape(rtype) + r"[ ]*\n((?:(?:    .*)?\n)*)", template, re.M
+        )
+        lines = [line.strip() for block in blocks for line in block.split("\n")]
+        key = want.split(":", 1)[0]
+        got = [line for line in lines if line.startswith(f"{key}:")]
+        if len(blocks) != 1 or got != [want]:
+            failures.append(f"{AWS_CFN}: `{logical_id}` is named by {got}, not `{want}`.{why}")
+
+    variables = json.loads(sources[AZURE_ARM]).get("variables", {})
+    for variable, want, subnets in ARM_NETWORK_NAMES:
+        got = variables.get(variable)
+        names = [entry.get("name") for entry in variables.get(subnets, [])]
+        if got != want or names != [f"[variables('{variable}')]"]:
+            failures.append(f"{AZURE_ARM}: `{subnets}` is named {names} and `{variable}` is `{got}`, not `{want}`.{why}")
+    additional = [c for c in variables.get("copy", []) if c.get("name") == "additionalGovernedSubnetList"]
+    got = [c.get("input", {}).get("name", "") for c in additional]
+    if len(got) != 1 or not got[0].startswith(ARM_ADDITIONAL_NAME) or not got[0].endswith(".key)]"):
+        failures.append(f"{AZURE_ARM}: the additional governed subnets are named {got}, not governed-<label>.{why}")
+    return failures
+
+
+PATHS = sorted({s.path for lit in LITERALS for s in lit.sites} | {GCP_TF, GCP_SH, AZURE_VARS, AZURE_SH, AWS_VARS, GCP_VARS, AWS_CFN, AZURE_ARM})
 
 
 def check_all(sources: dict[str, str]) -> list[str]:
@@ -1237,6 +1396,7 @@ def check_all(sources: dict[str, str]) -> list[str]:
         check_landing_pad_names_are_prefixed,
         check_no_landing_pad_name_is_written_out,
         check_artifact_label_length_rule,
+        check_network_names,
     ):
         try:
             failures += cross(sources)
@@ -1267,6 +1427,7 @@ def main(root: Path = REPO_ROOT) -> int:
     print(f"Published literals intact across {len(LITERALS)} contracts:")
     for literal in LITERALS:
         print(f"  ok  {literal.value}  ({literal.name}, {len(literal.sites)} sites)")
+    print(f"Network names intact at {len(TF_NETWORK_NAMES) + len(CFN_NETWORK_NAMES) + len(ARM_NETWORK_NAMES) + 1} resources.")
     return 0
 
 

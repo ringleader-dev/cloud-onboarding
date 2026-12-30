@@ -67,8 +67,10 @@
 #   GOVERNED_SUBNET_CIDR  override; empty derives the 15th /20  (default: empty)
 #   ADDITIONAL_GOVERNED_SUBNETS  more governed subnets, one per namespace
 #                that runs its own gateway, as label=cidr pairs
-#                separated by commas. List every pair on every run
-#                (default: empty, which deletes any the VNet has)
+#                separated by commas. The list is the whole set, so a
+#                pair left out deletes its subnet, and "none" deletes
+#                them all. Unset makes three when the VNet is created,
+#                and later keeps the VNet's             (default: unset)
 #   CREATE_FLOW_LOGS  true to record VNet flow logs for the landing pad
 #                into a storage account created for them. Needs
 #                CREATE_NETWORK=true. Bills per GB collected and
@@ -156,9 +158,67 @@ GOVERNED_SUBNET_CIDR="${GOVERNED_SUBNET_CIDR:-}"
 # More governed subnets, one per namespace that runs its own gateway: a gateway steers a whole
 # subnet, and a subnet belongs to one namespace. Each label=cidr pair becomes a subnet named
 # governed-<label>, built like the governed subnet above. The VNet's subnets are deployed as one
-# list, so a pair left out of a later run deletes that subnet, which Azure refuses while a network
-# interface is still in it. List every pair on every run.
+# list, so a list you set is the whole set: a pair left out of it deletes that subnet, which Azure
+# refuses while a network interface is still in it.
 ADDITIONAL_GOVERNED_SUBNETS="${ADDITIONAL_GOVERNED_SUBNETS:-}"
+
+# The default subnets, as label:sixteenth pairs. Each takes one sixteenth of the VNet, counted from 0:
+# a /20 on a /16. The Terraform module makes the same three.
+DEFAULT_GOVERNED_BLOCKS="2:8,3:9,4:10"
+
+# Left unset, an existing VNet keeps the ones it has, read from the VNet, and a new one gets the default
+# three. The VNet list is a plain assignment, so a failed az call stops the run instead of reading as
+# "no VNet yet".
+if [ -z "$ADDITIONAL_GOVERNED_SUBNETS" ] && [ "$CREATE_NETWORK" = "true" ]; then
+  VNETS_BEFORE="$(az network vnet list -g "$RG" --query '[].name' -o tsv)"
+  if grep -qxF "${NAME_PREFIX}-vnet" <<<"$VNETS_BEFORE"; then
+    LIVE_SUBNETS="$(az network vnet subnet list -g "$RG" --vnet-name "${NAME_PREFIX}-vnet" --query '[].[name, addressPrefix || addressPrefixes[0]]' -o tsv)"
+    ADDITIONAL_GOVERNED_SUBNETS="$(awk -F '\t' 'sub(/^governed-/, "", $1) { out = out sep $1 "=" $2; sep = "," } END { print out }' <<<"$LIVE_SUBNETS")"
+  elif [ "$CREATE_GOVERNED_SUBNET" = "true" ] && [ "${EGRESS_CONTROL:-1}" = "1" ]; then
+    # A workstations subnet with no range of its own is the second /24 of the VNet. In a /23 that is the
+    # upper half, where the default three would go, so there they are left out.
+    VNET_RANGE="${VNET_CIDR:-10.$((70 + REGION_INDEX)).0.0/16}"
+    if [ -z "$SUBNET_CIDR" ] && [ "${VNET_RANGE#*/}" = "23" ]; then
+      VNET_RANGE="none"
+    fi
+    # The first range is the VNet's and the rest are ranges you gave its other subnets. A default that
+    # overlaps one of those is left out. All are left out when a sixteenth of the VNet is smaller than the
+    # /29 Azure allows, or when a range is not one this can read, which Azure refuses by itself.
+    ADDITIONAL_GOVERNED_SUBNETS=$(awk -v pairs="$DEFAULT_GOVERNED_BLOCKS" -v smallest=29 \
+      -v ranges="$VNET_RANGE $SUBNET_CIDR $GOVERNED_SUBNET_CIDR $GATEWAY_SUBNET_CIDR" '
+      function size(cidr,  part) { split(cidr, part, "/"); return 2 ^ (32 - part[2]) }
+      function low_end(cidr,  part) {
+        split(cidr, part, /[.\/]/)
+        return int((((part[1] * 256 + part[2]) * 256 + part[3]) * 256 + part[4]) / size(cidr)) * size(cidr)
+      }
+      BEGIN {
+        count = split(ranges, range, " ")
+        for (i = 1; i <= count; i++) if (range[i] !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) exit
+        split(range[1], net, "/")
+        bits = net[2] + 4
+        if (bits > smallest) exit
+        step = 2 ^ (32 - bits)
+        wanted = split(pairs, pair, ",")
+        for (p = 1; p <= wanted; p++) {
+          split(pair[p], want, ":")
+          start = low_end(range[1]) + want[2] * step
+          free = 1
+          for (i = 2; i <= count; i++) {
+            low = low_end(range[i])
+            if (start < low + size(range[i]) && low < start + step) free = 0
+          }
+          if (!free) continue
+          out = out sep want[1] "=" int(start / 16777216) "." int(start / 65536) % 256 "." int(start / 256) % 256 "." start % 256 "/" bits
+          sep = ","
+        }
+        print out
+      }')
+  fi
+fi
+if [ "$ADDITIONAL_GOVERNED_SUBNETS" = "none" ]; then
+  ADDITIONAL_GOVERNED_SUBNETS=""
+fi
+
 ADDITIONAL_GOVERNED_SUBNETS_JSON="{}"
 if [ -n "$ADDITIONAL_GOVERNED_SUBNETS" ]; then
   ADDITIONAL_GOVERNED_SUBNETS_JSON=""
@@ -331,6 +391,7 @@ if [ "$CREATE_NETWORK" = "true" ]; then
   echo ">>   inbound 22:   ${SSH_SOURCE_CIDR:-<none>}"
   echo ">>   secondary:    ${SECONDARY_SSH_SOURCE_CIDR:-<none>}"
   echo ">>   gateway mgmt: ${GATEWAY_MANAGEMENT_SOURCE_CIDR:-<none>}"
+  echo ">>   additional governed subnets: ${ADDITIONAL_GOVERNED_SUBNETS:-<none>}"
   WORKSTATIONS_NSG="${NAME_PREFIX}-workstations-nsg"
   GATEWAY_NSG="${NAME_PREFIX}-gateway-nsg"
 
@@ -472,8 +533,8 @@ fi
 if [ -n "${GOVERNED_SUBNET_ID:-}" ]; then
   echo "  governed subnet  : ${GOVERNED_SUBNET_ID}   (use for workstations with an egress policy)"
 fi
-# One more governed subnet per ADDITIONAL_GOVERNED_SUBNETS pair, each for exactly one namespace's
-# workstations, and never for two namespaces. Each id ends in governed-<label>.
+# The governed subnets beside that one, one per ADDITIONAL_GOVERNED_SUBNETS pair. Each is for exactly
+# one namespace's workstations, and never for two namespaces. Each id ends in governed-<label>.
 if [ -n "${ADDITIONAL_GOVERNED_SUBNET_IDS:-}" ]; then
   echo "  additional governed subnets, one namespace each (the label ends each id):"
   printf '%s\n' "$ADDITIONAL_GOVERNED_SUBNET_IDS" | sed 's/^/    /'

@@ -48,7 +48,7 @@ Terraform. A ready-to-apply root is in [`examples/standalone/`](examples/standal
 | `flow_log_private_endpoint_subnet_prefix` | `null` → the `/24` above the gateway range | Range for that endpoint's subnet, which is carved whenever `create_flow_logs` is set and stays empty until an endpoint lands in it. Derived from the VNet's own `/16`, so a region that takes the derived ranges needs nothing here. |
 | `network_watcher_name` | `null` → `NetworkWatcher_<location>` | The region's Network Watcher. Set it if yours has another name, for example `<location>-watcher` from the Azure CLI. It must exist and be in `location`, or the plan or apply fails naming it. |
 | `network_watcher_resource_group_name` | `NetworkWatcherRG` | The watcher's resource group. The flow log and its storage account are created here, and the plan refuses `resource_group_name`. |
-| `additional_governed_subnets` | `{}` | One more governed subnet per namespace that runs its own proxy, as a map of your label to a prefix you write out. Each is built like the governed subnet and named `governed-<label>`. See `azure/README.md`. |
+| `additional_governed_subnets` | `null` (three) | Three more governed subnets, for namespaces beyond the first that run their own proxy: `governed-2`, `-3` and `-4`, in `10.70.128.0/20`, `10.70.144.0/20` and `10.70.160.0/20` at index 0. A map of your label to a prefix replaces the three, and `{}` makes none. See `azure/README.md`. |
 
 ## Outputs
 
