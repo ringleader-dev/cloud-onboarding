@@ -165,8 +165,11 @@ pad's range, and the plan fails rather than guessing if they disagree. See
   runs a proxy (see
   [One governed subnet per namespace that runs a proxy](#one-governed-subnet-per-namespace-that-runs-a-proxy))
 - if you reserved it: **`gateway_subnet_id`**, where the egress gateway VM runs. It goes on the
-  `Edge` itself as `spec.subnet`, and Ringleader builds no gateway until it has one,
-  because a gateway placed in the subnet it steers would route its own egress into itself
+  CloudIdentity in `spec.edgeSubnets`, beside `governed_subnet_id`, or on an `Edge` you declare
+  yourself as `spec.subnet`. See
+  [Naming the Edge's subnets on a CloudIdentity](#naming-the-edges-subnets-on-a-cloudidentity).
+  Ringleader builds no gateway until an `Edge` has this id, because a gateway placed in the subnet
+  it steers would route its own egress into itself
 - if you took artifact storage: **`artifact_storage_grant`** (`managed` or `named`), which
   becomes the `Storage` object's `spec.grant`, and on the named width
   **`artifact_storage_bucket`**, which becomes its `spec.bucket`
@@ -237,6 +240,33 @@ A workstation labeled `egress: governed` then takes these values. One that carri
 without the label takes the first CloudIdentity's group, which permits egress. Ringleader therefore
 refuses to create such a workstation, as
 [Which security group a workstation gets](#which-security-group-a-workstation-gets) describes.
+
+### Naming the Edge's subnets on a CloudIdentity
+
+An `Edge` is the Ringleader object that declares the egress gateway VM. Ringleader can create one
+when a workstation first needs it, but only once Ringleader turns that on for your organization. It
+then reads the two subnets from `spec.edgeSubnets` on the CloudIdentity. Add this block under `spec`
+of the first CloudIdentity above, the one named `aws` with no `selector`:
+
+```yaml
+  edgeSubnets:
+    us-east-1:
+      edge: <gateway_subnet_id>
+      workstations: <governed_subnet_id>
+```
+
+- The key is the region your workstations run in, spelled as AWS spells it (`us-east-1`, not the zone `us-east-1a`). Add one entry per region.
+- `edge` is the subnet the gateway VM runs in.
+- `workstations` is the subnet the gateway steers. It is optional: leave the line out if you have no
+  governed subnet. In a further namespace that runs a proxy, use that namespace's own
+  `additional_governed_subnet_ids` entry instead.
+
+Do not put the block on `aws-governed` only. Ringleader reads it from the CloudIdentity with no
+`selector` when there is one, whatever the `priority` of the others. Keep `aws-governed` as it is:
+its `spec.subnet` is what places a workstation in the governed subnet.
+
+You can also declare the `Edge` yourself, and until creation on demand is turned on you must. Put the
+`gateway_subnet_id` on it as `spec.subnet`.
 
 ## Reaching your workstations
 
@@ -407,11 +437,13 @@ CREATE_GATEWAY_SUBNET=false ./deploy.sh
 
 It creates an **empty subnet and its route table**, neither of which AWS bills for.
 
-**Hand its id back as `spec.subnet` on the `Edge`.** It is `gateway_subnet_id` in the
-handoff, and Ringleader builds no gateway VM until it has one: a route table attaches per subnet
-and replaces the default route of everything in it, so a proxy sitting in a subnet it steers would
-route its own egress into itself and black-hole every workstation it serves. Do not hand
-`governed_subnet_id` here — that one is the workstations'.
+**Hand its id back in `spec.edgeSubnets` on the CloudIdentity, or as `spec.subnet` on an `Edge` you
+declare yourself.** It is `gateway_subnet_id` in the handoff.
+[Naming the Edge's subnets on a CloudIdentity](#naming-the-edges-subnets-on-a-cloudidentity) shows
+the first and says when each applies. Ringleader builds no gateway VM until an `Edge` has the id. A
+route table attaches per subnet and replaces the default route of everything in it, so a proxy
+sitting in a subnet it steers would route its own egress into itself and cut off every workstation
+it serves. Do not use `governed_subnet_id` in its place. That one is the workstations'.
 
 Two properties of that subnet are cost decisions rather than conveniences:
 

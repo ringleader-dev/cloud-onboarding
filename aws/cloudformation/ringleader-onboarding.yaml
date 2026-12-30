@@ -1154,11 +1154,10 @@ Outputs:
   GatewaySubnetId:
     Condition: WantGatewaySubnet
     Description: >-
-      Subnet the egress gateway VM runs in. Hand it back as spec.subnet on the Edge --
-      Ringleader builds no gateway until you do, because a gateway placed in the subnet it
-      steers routes its own egress into itself. NOT GovernedSubnetId, which is the
-      workstations'. Public and in the workstations AZ -- both cost decisions; see
-      CreateGatewaySubnet.
+      Subnet the egress gateway VM runs in. Hand it back in the CloudIdentity's
+      spec.edgeSubnets.<region> as edge, with GovernedSubnetId as workstations, or as
+      spec.subnet on an Edge you declare. Ringleader creates an Edge on demand only once that
+      is turned on for your organization. No gateway is built before an Edge has this id.
     Value: !Ref GatewaySubnet
   GovernedSubnetId:
     Condition: WantGovernedSubnet

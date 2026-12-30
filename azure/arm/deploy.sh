@@ -478,10 +478,21 @@ if [ -n "${ADDITIONAL_GOVERNED_SUBNET_IDS:-}" ]; then
   echo "  additional governed subnets, one namespace each (the label ends each id):"
   printf '%s\n' "$ADDITIONAL_GOVERNED_SUBNET_IDS" | sed 's/^/    /'
 fi
-# The gateway subnet is where the proxy VM ITSELF goes, so it is handed back on the Edge
-# rather than on a workstation -- and no gateway VM is built until it is. A proxy placed in a
-# subnet it steers would route its own egress into itself.
+# The gateway subnet is where the proxy VM ITSELF goes, so it is handed back on the CloudIdentity or
+# on an Edge rather than on a workstation -- and no gateway VM is built until an Edge has it. A proxy
+# placed in a subnet it steers would route its own egress into itself.
 if [ -n "${GATEWAY_SUBNET_ID:-}" ]; then
-  echo "  gateway subnet   : ${GATEWAY_SUBNET_ID}   (Edge spec.subnet -- NOT a workstation)"
+  echo "  gateway subnet   : ${GATEWAY_SUBNET_ID}   (for the egress gateway VM -- NOT a workstation)"
+  echo
+  echo "  Put the gateway subnet on the CloudIdentity that has no selector, under your region:"
+  echo "    spec:"
+  echo "      edgeSubnets:"
+  echo "        <region>:    # for example eastus"
+  echo "          edge: ${GATEWAY_SUBNET_ID}"
+  if [ -n "${GOVERNED_SUBNET_ID:-}" ]; then
+    echo "          workstations: ${GOVERNED_SUBNET_ID}"
+  fi
+  echo "  Ringleader creates an Edge from this on demand only once that is turned on for your"
+  echo "  organization. On an Edge you declare yourself, the gateway subnet is spec.subnet."
 fi
 echo "==============================================================="

@@ -375,11 +375,13 @@ workstation is reachable only from inside the VNet or a network joined to it. To
 from taking a public address at all, declare it before the gateway first forwards a port. A gateway
 VM keeps an address it already holds until it is rebuilt.
 
-**Hand its id back as `spec.subnet` on the `Edge`.** It is `gateway_subnet_id` in the
-handoff, and Ringleader builds no gateway VM until it has one: a route table attaches per
-subnet and replaces the default route of everything in it, so a proxy sitting in a subnet it
-steers would route its own egress into itself and black-hole every workstation it serves.
-Do not hand `governed_subnet_id` here — that one is the workstations'.
+**Hand its id back in `spec.edgeSubnets` on the CloudIdentity, or as `spec.subnet` on an `Edge` you
+declare yourself.** It is `gateway_subnet_id` in the handoff.
+[Naming the Edge's subnets on a CloudIdentity](#naming-the-edges-subnets-on-a-cloudidentity) shows
+the first and says when each applies. Ringleader builds no gateway VM until an `Edge` has the id. A
+route table attaches per subnet and replaces the default route of everything in it, so a proxy
+sitting in a subnet it steers would route its own egress into itself and cut off every workstation
+it serves. Do not use `governed_subnet_id` in its place. That one is the workstations'.
 
 **Pin the proxy and the workstations it serves to the same availability zone.** Azure charges
 cross-zone traffic in **both directions** ($0.01/GB each way), so at 10 TB/month a misplaced
@@ -960,7 +962,7 @@ turn flow logs off in a shared group only when nothing else is using the zone.
 | **subnet id** (only if you created a network) | `terraform output handoff` |
 | **governed subnet id** (only if you turned it on) | `terraform output handoff`. It is the `spec.subnet` of the CloudIdentity for the workstations that carry an egress policy, where the namespace runs a proxy. See [Setting these values on a CloudIdentity](#setting-these-values-on-a-cloudidentity) |
 | **additional governed subnet ids** (only if you added them) | `terraform output handoff`, or printed by `deploy.sh`. One for each further namespace that runs a proxy, used on that namespace's workstations only. See [One governed subnet per namespace that runs a proxy](#one-governed-subnet-per-namespace-that-runs-a-proxy) |
-| **gateway subnet id** (only if you reserved one) | `terraform output handoff` — goes on the `Edge` as `spec.subnet`, not on a workstation; no gateway VM is built until it has one |
+| **gateway subnet id** (only if you reserved one) | `terraform output handoff`, or printed by `deploy.sh`. It goes on the CloudIdentity in `spec.edgeSubnets`, beside the governed subnet id, or on an `Edge` you declare yourself as `spec.subnet`. It never goes on a workstation. No gateway VM is built until an `Edge` has it. See [Naming the Edge's subnets on a CloudIdentity](#naming-the-edges-subnets-on-a-cloudidentity) |
 | **`artifact_storage_grant`** (`managed` or `named`) | `terraform output handoff` — the `Storage` object's `spec.grant`, if you want payloads in a storage account of yours |
 | **`artifact_storage_account_name`** (named width only) | `terraform output handoff`, with the container Ringleader should write to. On the managed width Ringleader creates both itself |
 
@@ -1019,6 +1021,34 @@ in `spec.subnet`, since the claim would refuse any workstation another namespace
 
 A workstation labeled `egress: governed` then goes in the governed subnet, and one without the label
 takes the first CloudIdentity's subnet.
+
+### Naming the Edge's subnets on a CloudIdentity
+
+An `Edge` is the Ringleader object that declares the egress gateway VM. Ringleader can create one
+when a workstation first needs it, but only once Ringleader turns that on for your organization. It
+then reads the two subnets from `spec.edgeSubnets` on the CloudIdentity. Add this block under `spec`
+of the first CloudIdentity above, the one named `azure` with no `selector`:
+
+```yaml
+  edgeSubnets:
+    eastus:
+      edge: <gateway subnet id>
+      workstations: <governed subnet id>
+```
+
+- The key is the region your workstations run in, for example `eastus`. Add one entry per region.
+- `edge` is the subnet the gateway VM runs in. Paste both ids whole, from `/subscriptions/` to the
+  subnet's name.
+- `workstations` is the subnet the gateway steers. It is optional: leave the line out if you have no
+  governed subnet. In a further namespace that runs a proxy, use that namespace's own
+  additional governed subnet id instead.
+
+Do not put the block on `azure-governed` only. Ringleader reads it from the CloudIdentity with no
+`selector` when there is one, whatever the `priority` of the others. Keep `azure-governed` as it is:
+its `spec.subnet` is what places a workstation in the governed subnet.
+
+You can also declare the `Edge` yourself, and until creation on demand is turned on you must. Put the
+gateway subnet id on it as `spec.subnet`.
 
 ## Revoking
 

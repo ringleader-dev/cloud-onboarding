@@ -82,9 +82,11 @@ workstation when Ringleader cannot write that rule.
 `CREATE_GATEWAY_SUBNET` is on by default (`GATEWAY_SUBNET_CIDR` overrides its range; unset, it
 derives the 241st `/24` of the VNet, `10.70.240.0/24` at index `0`). It reserves the subnet the
 egress gateway VM for hostname-level egress control runs in, and prints its id as `gateway subnet`.
-**Hand that id back as `spec.subnet` on the `Edge`**, not on a workstation. Ringleader
-builds no gateway VM until it has one, because a proxy placed in a subnet it steers would route its
-own egress into itself. Azure does not bill for the subnet. The subnet is associated with the NAT
+**Hand that id back in the CloudIdentity's `spec.edgeSubnets`, or as `spec.subnet` on an `Edge` you
+declare**, not on a workstation.
+[Naming the Edge's subnets on a CloudIdentity](../README.md#naming-the-edges-subnets-on-a-cloudidentity)
+shows an example with both ids `deploy.sh` prints. Ringleader builds no gateway VM until an `Edge` has
+this one, because a proxy placed in a subnet it steers would route its own egress into itself. Azure does not bill for the subnet. The subnet is associated with the NAT
 gateway, which is what the VM Ringleader builds in it uses to reach the internet. The VM takes a
 public address once it first forwards a port to a steered workstation, and none if the
 `Edge` declares `spec.inboundManagement: false` before then.

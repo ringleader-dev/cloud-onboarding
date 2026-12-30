@@ -69,7 +69,7 @@ output "vpc_id" {
 
 output "gateway_subnet_id" {
   value       = var.create_network && var.create_gateway_subnet ? aws_subnet.gateway[0].id : null
-  description = "Subnet the egress gateway VM runs in (only when create_gateway_subnet = true). Hand it back as spec.subnet on the Edge -- Ringleader builds no gateway until you do, because a gateway placed in the subnet it steers routes its own egress into itself. NOT governed_subnet_id, which is the workstations'. Public and in the workstations AZ -- both cost decisions; see the variable's description."
+  description = "Subnet the egress gateway VM runs in (only when create_gateway_subnet = true). Hand it back in spec.edgeSubnets on the CloudIdentity, as <region>.edge, with governed_subnet_id as <region>.workstations. Ringleader creates an Edge from the two on demand only once that is turned on for your organization. On an Edge you declare yourself, it is spec.subnet. Ringleader builds no gateway until an Edge has it, because a gateway placed in the subnet it steers routes its own egress into itself. NOT governed_subnet_id, which is the workstations'. Public and in the workstations AZ -- both cost decisions; see the variable's description."
 }
 
 output "gateway_subnet_cidr" {
@@ -184,10 +184,21 @@ output "handoff" {
     Everything to hand back to Ringleader, in one place. TWO security-group ids, and which one
     a workstation gets is the difference between an enforced egress policy and a workstation
     that will not start -- see the two outputs above. THREE subnet ids beside any additional ones, and they are not
-    interchangeable: a workstation that carries a policy goes in governed_subnet_id, every
-    other one in subnet_id, and gateway_subnet_id goes on the Edge itself as
-    spec.subnet, because the gateway VM cannot sit in a subnet it steers. additional_governed_subnet_ids
-    holds one more governed subnet per entry you added, each for exactly one namespace.
+    interchangeable: a workstation that carries a policy goes in governed_subnet_id, and every
+    other one in subnet_id. additional_governed_subnet_ids holds one more governed subnet per
+    entry you added, each for exactly one namespace.
+
+    gateway_subnet_id is for the gateway VM, which cannot sit in a subnet it steers. Put it on
+    the CloudIdentity with governed_subnet_id beside it:
+
+      spec:
+        edgeSubnets:
+          us-east-1:
+            edge: <gateway_subnet_id>
+            workstations: <governed_subnet_id>
+
+    Ringleader creates an Edge from these on demand only once that is turned on for your
+    organization. On an Edge you declare yourself, gateway_subnet_id is spec.subnet.
   EOT
   value = {
     target_role_arn                = aws_iam_role.ringleader.arn
